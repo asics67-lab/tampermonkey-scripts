@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [입고] 트래킹넘버 모달 통합 (마스터패치본 + 회원명고정 + 하이픈표시 + JAN강조)
 // @namespace    https://github.com/asics67-lab/tampermonkey-scripts
-// @version      1.5.3
+// @version      1.5.5
 // @description  입고 처리 모달(trackingno) + 송장번호 검증(잘못된 바코드 입고 방지) 및 라벨 인쇄(locationlabel) 화면 통합본. 원본: A-1-13(베이스) + A-1-2(회원명 고정) + A-1-3(하이픈 표시) + A-1-12 중 입고 JAN강조 발췌
 // @author       물류팀
 // @match        https://platform.aispel.com/admin/store/trackingno*
@@ -74,6 +74,20 @@
  *    흑백 프린터용으로 속이 빈 테두리 글씨를 라벨 뒤에 비스듬히 깔고, 업체명을 작게 함께 표시.
  *    스캔 입고 라벨과 목록 Print(재출력) 라벨 모두 적용. QR 부분은 흰 바탕이라 인식에 영향 없음.
  *    업체 추가/삭제는 아래 END_USER_COMPANIES 목록만 고치면 됨.
+ *
+ *  v1.5.5 수정 사항 (2026-11-16)
+ *  - 엔드유저 업체(END_USER_COMPANIES)의 분리발송 건에 한해 라벨에 출고번호가 찍히도록 변경.
+ *    분리발송 = 트래킹 1개(상자 1개)에 수취인별 출고번호(LH/LS/OH)가 여러 개 걸린 건.
+ *    기존: 출고번호가 2개 이상이면 무조건 비움(바쁜 오전에 분리 작업으로 시간이 오래 걸리는 것 방지).
+ *    변경: 엔드유저 업체이고, 각 출고번호가 이 트래킹 1개로만 이루어진 경우(다른 상자와 합배송 아님)
+ *          → 출고번호마다 라벨을 1장씩 출력. 라벨에 수취인명과 "분리 1/3"을 표시해 어느 상품에 붙일지 구분.
+ *    엔드유저가 아닌 업체, 합배송이 섞인 건, 상세 조회 실패 시에는 기존처럼 출고번호를 비움.
+ *    스캔 입고 라벨, 목록 Print(재출력) 라벨 모두 적용.
+ *
+ *  v1.5.4 수정 사항 (2026-11-16)
+ *  - 라벨 인쇄 창(라벨 일괄 인쇄)이 인쇄 후에도 남아 있어, 연속 입고 때마다 창을 직접 닫아야 하던 문제 수정.
+ *    인쇄가 끝나면(인쇄·취소 모두) 창이 자동으로 닫히고 입고창으로 포커스가 돌아감.
+ *    스캔 입고 라벨, 목록 Print(재출력) 라벨 모두 적용.
  *
  *  v1.5.3 수정 사항 (2026-11-13)
  *  - [블록 5] Japan Post(우체국) 선택 시 숫자 10자리 미만은 무조건 입고 불가.
@@ -225,15 +239,22 @@
                                 if (matchLH) { deliveryNo = matchLH[0].toUpperCase(); break; }
                             }
                             let userId = "";
+                            let recipient = "";
                             const userLink = row.querySelector('.show-tooltip');
                             if (userLink) {
                                 const userText = userLink.innerText.trim();
                                 const match = userText.match(/\d+/);
                                 if (match) userId = match[0];
+                                // [v1.5.5] 같은 칸의 두 번째 줄 = 수취인명 (분리발송 라벨 표시용)
+                                const userCell = userLink.closest('td');
+                                if (userCell) {
+                                    const lines = (userCell.innerText || '').split('\n').map(l => l.trim()).filter(Boolean);
+                                    recipient = lines.find(l => l !== userText) || '';
+                                }
                             }
                             if (deliveryNo && uniqueTrackingsInRow.length > 0) {
                                 uniqueTrackingsInRow.forEach(tNo => {
-                                    tempDb.push({ id: packingId, type: packingType, tracking_no: tNo, delivery_no: deliveryNo, user_id: userId, all_trackings: uniqueTrackingsInRow });
+                                    tempDb.push({ id: packingId, type: packingType, tracking_no: tNo, delivery_no: deliveryNo, user_id: userId, all_trackings: uniqueTrackingsInRow, recipient: recipient });
                                 });
                             }
                         });
@@ -368,6 +389,39 @@
                 return '';
             }
         }
+        /* [v1.5.5] 엔드유저 분리발송 판정
+         * 트래킹 1개에 출고번호가 2개 이상 걸려 있고, 각 출고번호가 이 트래킹 1개로만 이루어져 있으면
+         * [{ lh, recipient }, ...] 를 돌려줌. 조건이 하나라도 안 맞으면 null (= 기존처럼 출고번호 비움). */
+        async function getSplitDeliveryNos(trackingNo, userNo) {
+            if (!getEndUserCompanyName(userNo)) return null;
+            if (!shippingDatabase || shippingDatabase.length === 0) return null;
+            const cleanT = cleanStr(trackingNo);
+            const cleanUser = String(userNo || '').replace(/[^0-9]/g, '');
+            const matched = shippingDatabase.filter(item => cleanStr(item.tracking_no) === cleanT);
+            const byLH = {};
+            matched.forEach(item => { if (!byLH[item.delivery_no]) byLH[item.delivery_no] = item; });
+            const items = Object.values(byLH);
+            if (items.length < 2) return null;
+            // 다른 회원 출고건이 섞여 있으면 안전하게 제외
+            if (items.some(it => it.user_id && cleanUser && it.user_id !== cleanUser)) return null;
+            // 목록 기준 합배송(다른 트래킹과 묶임)이 하나라도 있으면 제외
+            if (items.some(it => (it.all_trackings || []).length > 1)) return null;
+            try {
+                for (const it of items) {
+                    if (!it.id) return null;
+                    const trackings = await fetchPackingTrackings(it.type, it.id);
+                    if (trackings.length > 1 || (trackings.length === 1 && trackings[0] !== cleanT)) return null;
+                }
+            } catch (e) {
+                console.error('[Tampermonkey] 분리발송 상세 조회 실패 → 출고번호 미표시:', trackingNo, e);
+                return null;
+            }
+            const result = items
+                .map(it => ({ lh: it.delivery_no, recipient: it.recipient || '' }))
+                .sort((a, b) => a.lh.localeCompare(b.lh));
+            console.log('[Tampermonkey] 엔드유저 분리발송 → 출고번호별 라벨 출력:', trackingNo, result);
+            return result;
+        }
         function DB_Sync_Test(str) { return str && str !== "undefined" && str !== "null" && str.length > 2; }
 
         /* [v1.1.0 추가] 화면에서 고른 로케이션을 실제로 서버에 반영하는 API 호출
@@ -397,6 +451,9 @@
             });
         }
 
+        function escapeLabelText(t) {
+            return String(t || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+        }
         function generateCustomLabelHTML(labels, trackingNo) {
             let labelsHTML = '';
             let qrScripts = '';
@@ -436,8 +493,9 @@
                                         </div>
                                         <span class="box-num">(${label.boxIndex || (i + 1) + '/' + labels.length})</span>${endUserName ? `<span class="eu-name">${endUserName}</span>` : ''}
                                     </div>
-                                    <div class="footer-info" style="margin-top: 1mm;">
-                                        <span style="font-size: 18px; font-weight: 900; color: #000; display: block; line-height: 1;">ID: ${label.userNo}</span>
+                                    ${label.splitInfo ? `<div class="split-info"><span class="split-tag">${label.splitInfo}</span>${label.recipient ? `<span class="split-name">${escapeLabelText(label.recipient)}</span>` : ''}</div>` : ''}
+                                    <div class="footer-info" style="margin-top: ${label.splitInfo ? '0' : '1mm'};">
+                                        <span style="font-size: ${label.splitInfo ? '14px' : '18px'}; font-weight: 900; color: #000; display: block; line-height: 1;">ID: ${label.userNo}</span>
                                     </div>
                                 </div>
                                 <div class="bottom-right">
@@ -484,6 +542,10 @@
                         .eu-mark-inner { transform: translateX(-3mm) rotate(-18deg); line-height: 1; }
                         .eu-text { font-family: "Arial Black", "Arial", sans-serif; font-size: 7.5mm; font-weight: 900; white-space: nowrap; color: transparent; -webkit-text-stroke: 0.22mm #000; letter-spacing: 0.3mm; }
                         .eu-name { font-size: 9px; letter-spacing: -0.2px; font-weight: 900; color: #fff; background: #000; padding: 1px 3px; margin-left: 3px; border-radius: 2px; vertical-align: 2px; white-space: nowrap; }
+                        /* [v1.5.5] 분리발송 라벨 — 분리 순번 + 수취인명 */
+                        .split-info { display: flex; align-items: center; gap: 2px; max-width: 36mm; overflow: hidden; white-space: nowrap; line-height: 1.1; }
+                        .split-tag { font-size: 10px; font-weight: 900; color: #fff; background: #000; padding: 1px 3px; border-radius: 2px; flex-shrink: 0; }
+                        .split-name { font-size: 12px; font-weight: 900; color: #000; overflow: hidden; text-overflow: ellipsis; }
                         .container > .header-sec, .container > .loc-sec, .container > .bottom-sec { position: relative; z-index: 1; }
                         .is-enduser .loc-sec { background: transparent; }
                         .is-enduser .qr-small, .is-enduser .qr-big { position: relative; z-index: 2; }
@@ -494,9 +556,20 @@
                     <div class="no-print" style="text-align:center;margin:10px;"><button onclick="window.print()" style="padding:10px 30px; font-weight:bold; cursor:pointer;">인쇄하기</button></div>
                     ${labelsHTML}
                     <script>
+                        /* [v1.5.4] 인쇄가 끝나면(인쇄/취소 모두) 이 창을 자동으로 닫고 입고창으로 포커스를 돌려줌 */
+                        var __closing = false;
+                        function closeLabelWindow() {
+                            if (__closing) return;
+                            __closing = true;
+                            setTimeout(function() {
+                                try { if (window.opener && !window.opener.closed) window.opener.focus(); } catch(e) {}
+                                try { window.close(); } catch(e) {}
+                            }, 300);
+                        }
+                        window.onafterprint = closeLabelWindow;
                         window.onload = function() {
                             ${qrScripts}
-                            setTimeout(function() { window.print(); }, 400);
+                            setTimeout(function() { window.print(); closeLabelWindow(); }, 400);
                         };
                     </script>
                 </body>
@@ -809,13 +882,28 @@
                                 alert(`[로케이션 변경 실패] ${record.tracking_no || tracking_no}\n선택한 로케이션(${desiredLoc})으로 변경하지 못해, 기존 배정 로케이션(${record.location})으로 라벨이 출력됩니다.`);
                             }
                         }
-                        let lhNo = await getMatchedLHNumberChecked(tracking_no);
-                        if (hasShouhinda(tracking_no, record)) lhNo = "商品代";
-                        labelsDataStack.push({
-                            location: targetLoc, userNo: $('#modal_search_user').val() || '1219',
-                            stockDate: getTodayDate(), trackingNo: tracking_no,
-                            boxIndex: `${index + 1}/${records.length}`, deliveryNoRaw: lhNo
-                        });
+                        const scanUserNo = $('#modal_search_user').val() || '1219';
+                        const isShouhindaRec = hasShouhinda(tracking_no, record);
+                        // [v1.5.5] 엔드유저 분리발송이면 출고번호마다 라벨 1장씩
+                        const splitList = isShouhindaRec ? null : await getSplitDeliveryNos(tracking_no, scanUserNo);
+                        if (splitList) {
+                            splitList.forEach((sp, si) => {
+                                labelsDataStack.push({
+                                    location: targetLoc, userNo: scanUserNo,
+                                    stockDate: getTodayDate(), trackingNo: tracking_no,
+                                    boxIndex: `${index + 1}/${records.length}`, deliveryNoRaw: sp.lh,
+                                    splitInfo: `분리 ${si + 1}/${splitList.length}`, recipient: sp.recipient
+                                });
+                            });
+                        } else {
+                            let lhNo = await getMatchedLHNumberChecked(tracking_no);
+                            if (isShouhindaRec) lhNo = "商品代";
+                            labelsDataStack.push({
+                                location: targetLoc, userNo: scanUserNo,
+                                stockDate: getTodayDate(), trackingNo: tracking_no,
+                                boxIndex: `${index + 1}/${records.length}`, deliveryNoRaw: lhNo
+                            });
+                        }
                         addRowToModalTable(record, targetLoc);
                     }
                     if (labelsDataStack.length > 0 && win) {
@@ -951,13 +1039,27 @@
                 ? Promise.race([shippingSyncPromise.catch(() => {}), new Promise(r => setTimeout(r, 3000))])
                 : Promise.resolve();
             waitDb.then(async () => {
-                let lhNo = await getMatchedLHNumberChecked(info.trackingNo);
-                if (hasShouhinda(info.trackingNo, null)) lhNo = "商品代";
-                const html = generateCustomLabelHTML([{
-                    location: info.location, userNo: info.userNo || '-',
-                    stockDate: info.stockDate, trackingNo: info.trackingNo,
-                    boxIndex: '1/1', deliveryNoRaw: lhNo
-                }], info.trackingNo);
+                const isShouhindaRow = hasShouhinda(info.trackingNo, null);
+                // [v1.5.5] 엔드유저 분리발송이면 출고번호마다 라벨 1장씩
+                const splitList = isShouhindaRow ? null : await getSplitDeliveryNos(info.trackingNo, info.userNo);
+                let labelList;
+                if (splitList) {
+                    labelList = splitList.map((sp, si) => ({
+                        location: info.location, userNo: info.userNo || '-',
+                        stockDate: info.stockDate, trackingNo: info.trackingNo,
+                        boxIndex: '1/1', deliveryNoRaw: sp.lh,
+                        splitInfo: `분리 ${si + 1}/${splitList.length}`, recipient: sp.recipient
+                    }));
+                } else {
+                    let lhNo = await getMatchedLHNumberChecked(info.trackingNo);
+                    if (isShouhindaRow) lhNo = "商品代";
+                    labelList = [{
+                        location: info.location, userNo: info.userNo || '-',
+                        stockDate: info.stockDate, trackingNo: info.trackingNo,
+                        boxIndex: '1/1', deliveryNoRaw: lhNo
+                    }];
+                }
+                const html = generateCustomLabelHTML(labelList, info.trackingNo);
                 win.document.open(); win.document.write(html); win.document.close();
                 console.log('[라벨 재출력] 인쇄 창을 열었습니다:', info);
             });
