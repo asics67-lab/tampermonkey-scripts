@@ -1,0 +1,26 @@
+﻿[담당자 PC 설치 방법 — 처음 한 번]
+
+1. AutoHotkey 설치
+   - 「AutoHotkey 다운로드(공식).url」을 더블클릭 → 열린 사이트에서 [Download] → v2.0 을 받아 설치합니다.
+   - 설치 화면에서는 기본값 그대로 [Install] 을 누르면 됩니다.
+
+2. 템퍼몽키 스크립트
+   - 브라우저에 Tampermonkey 확장 프로그램을 설치합니다.
+   - Tampermonkey → 새 스크립트 → 「superdelivery-isentry.user.js」 내용을 전부 붙여넣고 저장합니다.
+
+3. 자동입력 스크립트 실행
+   - 「isentry-auto.ahk」를 더블클릭합니다. 화면 오른쪽 아래 작업표시줄에 초록색 H 아이콘이 생기면 실행 중입니다.
+   - PC를 켤 때마다 자동으로 켜지게 하려면:
+     Win + R → shell:startup 입력 → 열린 폴더에 isentry-auto.ahk 의 바로가기를 넣습니다.
+
+[사용 방법]
+1. IS-ENTRY(후쿠야마) 엔트리 화면을 열어 둡니다.
+2. 슈퍼딜리버리 出荷連絡 화면에서 주문의 [📦 IS-ENTRY 입력] 버튼을 누릅니다.
+3. IS-ENTRY에 전화번호·우편번호·주소·이름이 자동으로 들어갑니다. 확인 후 발행합니다.
+   입력 도중 멈추려면 Esc.
+
+[처음 한 번 확인할 것]
+- 자동입력이 안 되면: IS-ENTRY 화면을 앞에 두고 Ctrl+F12 → 창 제목을 확인해
+  isentry-auto.ahk 메모장으로 열어 WIN_TITLE 값을 그 제목의 일부로 바꿉니다.
+- 칸이 어긋나면: ORDER 의 순서를 IS-ENTRY에서 Tab 키로 이동하는 순서에 맞춥니다.
+- 수정 후에는 H 아이콘 오른쪽 클릭 → Reload Script.
