@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         [입고] JAN코드 화면 단축키 통합 (JAN이동 + Enter이동 + F1/F2/F3 + 합계패널 + JAN 6자리강조)
 // @namespace    https://github.com/asics67-lab/tampermonkey-scripts
-// @version      1.9.0
-// @description  jancode 페이지 통합본. 원본: A-1-9(JAN 검색이동) + A-1-6(Enter 행이동) + A-1-7(F3) + A-1-8(F1) + A-1-10(F2). v1.9.0: 세트수량 입력(블록 9)은 회사 시스템 정식 기능으로 옮겨져 삭제
+// @version      2.0.0
+// @description  jancode 페이지 통합본. 원본: A-1-9(JAN 검색이동) + A-1-6(Enter 행이동) + A-1-7(F3) + A-1-8(F1) + A-1-10(F2). v2.0.0: 몇개입 입력은 시스템으로 옮기고, 세트 단위 입고 체크 [セット入庫]만 되살림 → 피킹리스트·포장·태블릿에 "数量=セット数" 표시
 // @author       물류팀
 // @match        https://www.platform.co.jp/admin/store/jancode*
 // @match        *://platform.co.jp/admin/store/jancode*
@@ -100,6 +100,13 @@
  * - 블록 9(1セット個数 칸 · セット入庫 체크 · 구글시트 '세트낱개수' 저장)를 통째로 삭제했습니다.
  * - 입고 창 맨 오른쪽 "セット入庫/個数" 칸이 더 이상 나오지 않습니다. 세트수량은 시스템 화면에서 입력하세요.
  * - 나머지 기능(JAN 이동·Enter·F1~F4·합계 패널·6자리 강조·부분 일치)은 그대로입니다.
+ *
+ * [v2.0.0 변경 사항] "시스템에 세트수량을 넣었더니 세트로 입고된 상품을 구분하기 어려워졌다"
+ * - 블록 9를 [セット入庫] 체크만 남겨서 되살렸습니다. 1세트 몇 개입 입력(＋몇개입)은 시스템에서 하므로 넣지 않았습니다.
+ * - 세트 단위로 들어온 발주만 그 줄의 [□ セット入庫]를 누르면 보라색 [✔ セット入庫]로 바뀌고 줄 전체가 연보라가 됩니다.
+ * - 기록 위치는 예전과 같은 구글시트 '세트낱개수' 탭("S발주번호-잔코드")이라서 피킹리스트·포장·태블릿 스크립트는
+ *   고치지 않아도 보라 "数量=セット数" 로 표시됩니다.
+ * - 다시 누르면 확인 후 낱개 입고로 되돌립니다. -H(ハーフ) 상품은 체크 버튼이 나오지 않습니다.
  */
 
 (function() {
@@ -547,7 +554,7 @@
                 min-width: 230px; font-family: inherit;
             `;
             panel.innerHTML = `
-                <div style="font-weight:700; color:#93c5fd; margin-bottom:4px;">📦 입고 합계 (실시간) <span style="font-size:10px;color:#6b7280;font-weight:400;">v1.9.0</span></div>
+                <div style="font-weight:700; color:#93c5fd; margin-bottom:4px;">📦 입고 합계 (실시간) <span style="font-size:10px;color:#6b7280;font-weight:400;">v2.0.0</span></div>
                 <div>입력 종류: <b id="tm-jt-kinds">0</b> 종 · 수량: <b id="tm-jt-qty">0</b></div>
                 <div style="font-size:16px; margin-top:2px;">매입 금액: <b id="tm-jt-amount" style="color:#fde68a;">0</b> 円</div>
                 <div style="font-size:11px; color:#9ca3af;">(수량 × 매입 가격 · 세금 미포함)</div>
@@ -647,6 +654,305 @@
             const schedule = () => { clearTimeout(timer); timer = setTimeout(run, 80); };
             run();
             new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true });
+        })();
+
+        /* ------------------------------------------------------------
+         * [블록 9] v2.0.0 — 세트 단위 입고 체크 [セット入庫] (입고 창 맨 오른쪽 칸)
+         *  - 1세트 몇 개입 입력은 회사 시스템 정식 기능으로 옮겨서 여기서는 뺌
+         *  - 세트로 들어온 발주만 체크 → 시트에 "S발주번호-잔코드" 기록
+         *    → 피킹리스트·포장·태블릿이 보라 "数量=セット数" 로 표시
+         *  저장: Apps Script 웹 앱 → 구글시트 '세트낱개수' 탭 (예전과 같은 곳)
+         * ------------------------------------------------------------ */
+        (function setInBlock() {
+            const SETPCS_SHEET_ID = '1dEuXsgKJsdsM4FFHEgnuSE3droNVPQawF5z8hQgO59Q'; // 아타리쿠지_세트기준 파일
+            const SETPCS_TAB = '세트낱개수';
+            const SETPCS_CSV_URL = 'https://docs.google.com/spreadsheets/d/' + SETPCS_SHEET_ID +
+                '/gviz/tq?tqx=out:csv&headers=1&sheet=' + encodeURIComponent(SETPCS_TAB);
+            const URL_KEY = 'tmSetPcsWebAppUrl';
+            const BY_KEY = 'tmSetPcsStaff';
+            const setPcsKey = (j) => String(j || '').replace(/\s+/g, '').toUpperCase();
+            const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+            function parseCsv(text) {
+                const rows = []; let row = [], cur = '', q = false;
+                for (let i = 0; i < text.length; i++) {
+                    const c = text[i];
+                    if (q) {
+                        if (c === '"' && text[i + 1] === '"') { cur += '"'; i++; }
+                        else if (c === '"') q = false;
+                        else cur += c;
+                    } else if (c === '"') q = true;
+                    else if (c === ',') { row.push(cur); cur = ''; }
+                    else if (c === '\n' || c === '\r') {
+                        if (c === '\r' && text[i + 1] === '\n') i++;
+                        row.push(cur); rows.push(row); row = []; cur = '';
+                    } else cur += c;
+                }
+                if (cur !== '' || row.length) { row.push(cur); rows.push(row); }
+                return rows;
+            }
+
+            async function loadSetPcsMap() {
+                try {
+                    const ctrl = new AbortController();
+                    const t = setTimeout(() => ctrl.abort(), 8000);
+                    const res = await fetch(SETPCS_CSV_URL + '&_=' + Date.now(), { cache: 'no-store', signal: ctrl.signal })
+                        .finally(() => clearTimeout(t));
+                    if (!res.ok) throw new Error('HTTP ' + res.status);
+                    const text = await res.text();
+                    if (/^\s*</.test(text)) throw new Error('시트 공유 설정 확인 필요');
+                    const rows = parseCsv(text);
+                    // 탭이 없으면 구글이 첫 번째 탭(쿠지 세트기준)을 대신 돌려줌 → 머리글로 확인
+                    if (!rows.length || !/낱개/.test(rows[0].join(','))) return { map: {}, error: '', missing: true };
+                    const map = {};
+                    rows.slice(1).forEach(r => {
+                        const jan = setPcsKey(r[0]).replace(/\.0+$/, '');
+                        const pcs = parseInt(String(r[1] || '').replace(/[^\d]/g, ''), 10);
+                        if (jan && pcs > 1) map[jan] = { pcs: pcs, name: String(r[2] || '') };
+                    });
+                    return { map: map, error: '', missing: false };
+                } catch (e) {
+                    console.warn('[세트낱개수] 시트 읽기 실패', e);
+                    return { map: {}, error: String(e.message || e), missing: false };
+                }
+            }
+
+            let cache = { map: {}, at: 0, error: '', missing: false };
+            let loading = null;
+            const pending = {}; // jan → { pcs, state: 'saving' | 'error' | 'unverified', msg }
+
+            function refresh(force) {
+                if (loading) return loading;
+                if (!force && cache.at && Date.now() - cache.at < 60000) return Promise.resolve(cache);
+                loading = loadSetPcsMap().then(r => {
+                    // 읽기 실패 시 직전 값은 유지
+                    cache = r.error ? Object.assign({}, cache, { error: r.error, at: Date.now() }) : Object.assign(r, { at: Date.now() });
+                    loading = null;
+                    render();
+                    return cache;
+                });
+                return loading;
+            }
+
+            /* ---------- 스타일 ---------- */
+            const st = document.createElement('style');
+            st.textContent = `
+                #scan-tbody td.tm-setpcs-td, th.tm-setpcs-th { min-width: 90px; text-align: center; vertical-align: middle; }
+                th.tm-setpcs-th { background: #e3f2fd; color: #0d47a1; font-size: 12px; white-space: nowrap; }
+                th.tm-setpcs-th .tm-setpcs-gear { cursor: pointer; margin-left: 4px; opacity: .6; }
+                .tm-setunit-btn { display: block; margin: 0 auto 4px; border: 1.5px solid #b0bec5; background: #fff; color: #607d8b;
+                    border-radius: 6px; padding: 2px 8px; font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap; }
+                .tm-setunit-btn.on { border-color: #6a1b9a; background: #6a1b9a; color: #fff; }
+                .tm-setunit-btn.busy { border-color: #fbc02d; background: #fff9c4; color: #5d4037; }
+                .tm-setunit-btn.err { border-color: #c62828; background: #ffebee; color: #c62828; }
+                #scan-tbody tr.tm-setin-row td { background: #f3e5f5 !important; }
+                .tm-setpcs-note { font-size: 11px; font-weight: 800; margin-top: 2px; line-height: 1.2; }
+                .tm-setpcs-note.ok { color: #2e7d32; }
+                .tm-setpcs-note.bad { color: #fff; background: #c62828; border-radius: 3px; padding: 1px 3px; }
+                #tm-setpcs-toast { position: fixed; left: 50%; top: 18px; transform: translateX(-50%); z-index: 30000;
+                    padding: 10px 20px; border-radius: 8px; color: #fff; font-weight: 700; font-size: 15px;
+                    box-shadow: 0 4px 16px rgba(0,0,0,.3); pointer-events: none; transition: opacity .2s; }
+            `;
+            document.head.appendChild(st);
+
+            let toastTimer = null;
+            function toast(msg, color) {
+                let t = document.getElementById('tm-setpcs-toast');
+                if (!t) { t = document.createElement('div'); t.id = 'tm-setpcs-toast'; document.body.appendChild(t); }
+                t.style.background = color || '#1565c0';
+                t.textContent = msg;
+                t.style.opacity = '1';
+                clearTimeout(toastTimer);
+                toastTimer = setTimeout(() => { t.style.opacity = '0'; }, 2500);
+            }
+
+            /* ---------- 줄 정보 읽기 ---------- */
+            const rowJan = (tr) => setPcsKey(tr.getAttribute('data-jancode'));
+            const rowQty = (tr) => { const q = tr.querySelector('input.quantity'); return q ? (parseInt(q.value, 10) || 0) : 0; };
+            // [v1.6.0] 줄의 발주번호: "発注番号 / JANコード" 칸의 첫 줄 (없으면 위쪽 発注書番号 입력칸)
+            function rowPo(tr) {
+                const jan = rowJan(tr);
+                for (const td of Array.from(tr.cells)) {
+                    if (td.classList.contains('tm-setpcs-td') || td.querySelector('input, select, button')) continue;
+                    const lines = (td.innerText || '').split(/\n+/).map(x => x.replace(/\s+/g, '').toUpperCase()).filter(Boolean);
+                    if (lines.length >= 2 && lines.slice(1).join('').indexOf(jan) >= 0 && /^[0-9A-Z]{4,20}$/.test(lines[0]) && lines[0] !== jan) return lines[0];
+                }
+                const top = document.getElementById('scan_purchase_no');
+                const v = top ? String(top.value || '').replace(/\s+/g, '').toUpperCase() : '';
+                return /^[0-9A-Z]{4,20}$/.test(v) ? v : '';
+            }
+            const markKey = (po, jan) => 'S' + po + '-' + jan;   // 시트 잔코드 칸에 쓰는 세트 입고 표시
+            function rowName(tr) {
+                // 입력칸·우리 칸을 뺀 칸 중에서 숫자만이 아닌 가장 긴 글자 = 상품명(기록용)
+                let best = '';
+                Array.from(tr.cells).forEach(td => {
+                    if (td.classList.contains('tm-setpcs-td') || td.querySelector('input, select, button')) return;
+                    const t = (td.innerText || '').replace(/\s+/g, ' ').trim();
+                    if (t.length > best.length && !/^[\d\s\-.,]+$/.test(t)) best = t;
+                });
+                return best.slice(0, 120);
+            }
+
+            function ensureHeader(table) {
+                const htr = table.querySelector('thead tr');
+                if (!htr || htr.querySelector('th.tm-setpcs-th')) return;
+                const th = document.createElement('th');
+                th.className = 'tm-setpcs-th';
+                th.innerHTML = 'セット<br>入庫<span class="tm-setpcs-gear" title="저장 주소 다시 입력">⚙</span>';
+                htr.appendChild(th);
+            }
+
+            function render() {
+                const modal = findStoreModal();
+                const tbody = document.getElementById('scan-tbody');
+                if (!modal || !tbody || !modal.contains(tbody)) return;
+                const table = tbody.closest('table');
+                if (table) ensureHeader(table);
+
+                tbody.querySelectorAll('tr').forEach(tr => {
+                    const jan = rowJan(tr);
+                    if (!jan) return;
+                    let td = tr.querySelector('td.tm-setpcs-td');
+                    if (!td) {
+                        td = document.createElement('td');
+                        td.className = 'tm-setpcs-td';
+                        td.innerHTML = '<button type="button" class="tm-setunit-btn" tabindex="-1"></button><div class="tm-setpcs-note"></div>';
+                        tr.appendChild(td);
+                    }
+                    const note = td.querySelector('.tm-setpcs-note');
+                    const ubtn = td.querySelector('.tm-setunit-btn');
+                    const half = /-H$/i.test(jan);
+                    const po = rowPo(tr);
+                    const mk = po ? markKey(po, jan) : '';
+                    const mp = mk ? pending[mk] : null;
+                    const isSetIn = mk ? (mp && mp.state === 'saving' ? mp.pcs > 1 : !!cache.map[mk]) : false;
+
+                    // -H(ハーフ)는 원래 1개 단위 세트라서 체크 없음
+                    const showU = !half;
+                    let ucls = 'tm-setunit-btn' + (isSetIn ? ' on' : '');
+                    let ulabel = isSetIn ? '✔ セット入庫' : '□ セット入庫';
+                    if (mp && mp.state === 'saving') { ucls = 'tm-setunit-btn busy'; ulabel = '저장중…'; }
+                    else if (mp && mp.state === 'unverified') { ucls = 'tm-setunit-btn busy'; ulabel = '⏳ 확인중'; }
+                    else if (mp && mp.state === 'error') { ucls = 'tm-setunit-btn err'; ulabel = '⚠ 다시'; }
+                    let noteCls = 'tm-setpcs-note', noteTxt = '';
+                    if (isSetIn) { const qty = rowQty(tr); noteCls += ' ok'; noteTxt = qty > 0 ? '= ' + qty + 'セット' : ''; }
+                    else if (mp && mp.state === 'error') { noteCls += ' bad'; noteTxt = mp.msg || ''; }
+
+                    if (ubtn.style.display !== (showU ? '' : 'none')) ubtn.style.display = showU ? '' : 'none';
+                    if (ubtn.className !== ucls) ubtn.className = ucls;
+                    if (ubtn.textContent !== ulabel) ubtn.textContent = ulabel;
+                    if (tr.classList.contains('tm-setin-row') !== isSetIn) tr.classList.toggle('tm-setin-row', isSetIn);
+                    if (note.className !== noteCls) note.className = noteCls;
+                    if (note.textContent !== noteTxt) note.textContent = noteTxt;
+                });
+            }
+
+            /* ---------- 저장 ---------- */
+            function getUrl(forceAsk) {
+                let url = '';
+                try { url = localStorage.getItem(URL_KEY) || ''; } catch (_) {}
+                if (url && !forceAsk) return url;
+                const v = prompt('[세트 낱개수 저장 주소]\n구글 Apps Script "웹 앱 URL"을 붙여넣어 주세요.\n(https://script.google.com/macros/s/…/exec)\n이 PC에서 처음 한 번만 입력합니다.', url);
+                if (v === null) return '';
+                const u = v.trim();
+                if (!/^https:\/\/script\.google\.com\/(a\/macros\/[\w.-]+|macros)\/s\/[\w-]+\/exec$/.test(u)) { alert('주소 형식이 맞지 않습니다. …/exec 로 끝나는 웹 앱 URL을 붙여넣어 주세요.'); return ''; }
+                try { localStorage.setItem(URL_KEY, u); } catch (_) {}
+                return u;
+            }
+            function getBy() {
+                let by = null;
+                try { by = localStorage.getItem(BY_KEY); } catch (_) {}
+                if (by === null) {
+                    by = (prompt('입고 담당자 이름 (누가 등록했는지 시트에 기록됩니다. 비워도 됨)', '') || '').trim() || '-';
+                    try { localStorage.setItem(BY_KEY, by); } catch (_) {}
+                }
+                return by;
+            }
+
+            async function save(jan, pcs, name) {
+                const url = getUrl(false);
+                if (!url) return;
+                const by = getBy();
+                pending[jan] = { pcs: pcs, state: 'saving' };
+                render();
+                const payload = JSON.stringify({ jan: jan, pcs: pcs, name: name, by: by });
+
+                // 1) 보통은 응답(JSON)을 바로 읽을 수 있음
+                try {
+                    const res = await fetch(url, { method: 'POST', body: payload });
+                    const j = await res.json();
+                    if (j && j.ok) {
+                        if (pcs > 1) cache.map[jan] = { pcs: pcs, name: name }; else delete cache.map[jan];
+                        delete pending[jan];
+                        render();
+                        toast(pcs > 1 ? '✅ ' + jan.slice(-6) + ' : 세트 단위 입고로 기록' : '↩ ' + jan.slice(-6) + ' : 낱개 입고로 되돌림', pcs > 1 ? '#6a1b9a' : '#546e7a');
+                        return;
+                    }
+                    pending[jan] = { pcs: pcs, state: 'error', msg: (j && j.error) || '저장 실패' };
+                    render();
+                    toast('⚠ 저장 실패: ' + ((j && j.error) || ''), '#c62828');
+                    return;
+                } catch (e) {
+                    // 2) 응답을 못 읽는 환경이면: 보내기만 하고 시트를 다시 읽어서 확인
+                    console.warn('[세트낱개수] 응답 읽기 실패 → 시트로 확인', e);
+                    try { await fetch(url, { method: 'POST', mode: 'no-cors', body: payload }); } catch (e2) {
+                        pending[jan] = { pcs: pcs, state: 'error', msg: '전송 실패(인터넷/주소 확인)' };
+                        render(); toast('⚠ 전송 실패: 주소 또는 인터넷 확인', '#c62828');
+                        return;
+                    }
+                }
+                pending[jan] = { pcs: pcs, state: 'unverified' };
+                render();
+                for (let i = 0; i < 5; i++) {
+                    await sleep(i === 0 ? 800 : 2000);
+                    await refresh(true);
+                    const got = cache.map[jan] ? cache.map[jan].pcs : 0;
+                    if ((pcs > 1 && got === pcs) || (pcs <= 1 && !got)) {
+                        delete pending[jan];
+                        render();
+                        toast(pcs > 1 ? '✅ ' + jan.slice(-6) + ' : 세트 단위 입고로 기록' : '↩ ' + jan.slice(-6) + ' : 낱개 입고로 되돌림', pcs > 1 ? '#6a1b9a' : '#546e7a');
+                        return;
+                    }
+                }
+                pending[jan] = { pcs: pcs, state: 'error', msg: '시트에서 확인 안 됨' };
+                render();
+                toast('⚠ 시트에서 확인되지 않았습니다. 다시 눌러 주세요.', '#c62828');
+            }
+
+            /* ---------- 버튼 클릭 ---------- */
+            document.addEventListener('click', function(e) {
+                const gear = e.target.closest && e.target.closest('th.tm-setpcs-th .tm-setpcs-gear');
+                if (gear) { e.preventDefault(); getUrl(true); return; }
+                const ub = e.target.closest && e.target.closest('.tm-setunit-btn');
+                if (!ub) return;
+                e.preventDefault(); e.stopPropagation();
+                const utr = ub.closest('tr');
+                const ujan = utr ? rowJan(utr) : '';
+                if (!ujan) return;
+                const po = rowPo(utr);
+                if (!po) { alert('이 줄의 발주번호를 찾지 못했습니다. 위쪽 発注書番号 칸을 확인해 주세요.'); return; }
+                const mk = markKey(po, ujan);
+                if (pending[mk] && pending[mk].state === 'saving') return;
+                const on = !!cache.map[mk];
+                const qty = rowQty(utr);
+                if (!on && !confirm('[세트 단위 입고]\n발주번호 ' + po + ' / ' + ujan +
+                    '\n\n이번 입고 수량 ' + qty + ' 은(는) "세트 수" 입니까?' +
+                    '\n\n확인 = 세트 단위로 기록 (피킹리스트·포장화면에 "数量=セット数" 표시)')) return;
+                if (on && !confirm('[낱개 입고로 되돌리기]\n발주번호 ' + po + ' / ' + ujan + '\n\n세트 입고 표시를 지울까요?')) return;
+                const locEl = document.getElementById('scan_location');
+                const loc = locEl ? String(locEl.value || '').trim() : '';
+                // 시트가 1 이하를 삭제로 보기 때문에 세트 입고 표시는 2로 저장 (의미 없는 값)
+                save(mk, on ? 0 : 2, '세트입고 ' + (loc ? loc + ' / ' : '') + rowName(utr));
+            }, true);
+
+            /* ---------- 실행 ---------- */
+            let wasOpen = false;
+            setInterval(() => {
+                const open = !!findStoreModal();
+                if (open && !wasOpen) refresh(true);  // 입고 창을 열 때마다 최신 등록 내용 읽기
+                wasOpen = open;
+                if (open) render();
+            }, 600);
         })();
     }
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', startRest, { once: true });
