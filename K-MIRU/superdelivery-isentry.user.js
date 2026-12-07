@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         슈퍼딜리버리 → IS-ENTRY 주소 자동입력
 // @namespace    platform-logi
-// @version      4.0
-// @description  [IS-ENTRY 입력] 버튼 → 배송지를 #ISENTRY 형식으로 복사해 오토핫키(isentry-auto.ahk)가 福山 is-2 エントリー에 자동 입력. ① 슈퍼딜리버리 出荷連絡・出荷準備 화면 ② 物流・入出荷管理ポータル SD出荷 카드(SD受付番号로 슈퍼딜리버리에서 배송지 조회)
+// @version      4.1
+// @description  [IS-ENTRY 입력] 버튼 → 배송지를 #ISENTRY 형식으로 복사해 오토핫키(isentry-auto.ahk)가 福山 is-2 エントリー에 자동 입력. ① 슈퍼딜리버리 出荷連絡・出荷準備 화면 ② 物流・入出荷管理ポータル SD出荷 카드(SD受付番号로 슈퍼딜리버리에서 배송지 조회) ③ 포털 出荷登録(卸売) 카드(주소 칩 + 顧客マスタ)
 // @match        https://www.superdelivery.com/l/management/sales/preshipping/*
 // @match        https://www.superdelivery.com/l/management/sales/juchuu/*
 // @match        https://*.googleusercontent.com/*
@@ -10,6 +10,8 @@
 // @grant        GM_xmlhttpRequest
 // @grant        GM_setClipboard
 // @connect      www.superdelivery.com
+// @connect      docs.google.com
+// @connect      googleusercontent.com
 // @run-at       document-idle
 // @updateURL    https://raw.githubusercontent.com/asics67-lab/tampermonkey-scripts/main/K-MIRU/superdelivery-isentry.user.js
 // @downloadURL  https://raw.githubusercontent.com/asics67-lab/tampermonkey-scripts/main/K-MIRU/superdelivery-isentry.user.js
@@ -212,6 +214,181 @@
   }
 
   // ---------------------------------------------------------------------------
+  // ③ 포털 出荷登録(卸売) 카드: 주소 칩 + 顧客マスタ로 배송지 만들기
+  // ---------------------------------------------------------------------------
+  const CUSTOMER_CSV = 'https://docs.google.com/spreadsheets/d/1XhPkoHH45VTqrWDpSYmTuIMDpauDRcuS_O0CyN94O5Q/gviz/tq?tqx=out:csv&sheet=' + encodeURIComponent('顧客マスタ');
+  let customerCache = null;
+
+  const normName = (s) => clean(s).replace(/株式会社|有限会社|合同会社|\(株\)|（株）|御中|様|店|\s|　/g, '');
+
+  function splitTel(raw) {
+    const telDigits = half(raw).replace(/[^\d-]/g, '');
+    let tel = telDigits.split('-').filter(Boolean);
+    if (tel.length !== 3) {
+      const n = telDigits.replace(/-/g, '');
+      tel = /^0[789]0/.test(n) ? [n.slice(0, 3), n.slice(3, 7), n.slice(7)]
+        : [n.slice(0, n.length - 8), n.slice(-8, -4), n.slice(-4)];
+    }
+    return tel;
+  }
+
+  function parseCsv(text) {
+    const rows = []; let row = []; let cur = ''; let q = false;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (q) {
+        if (c === '"' && text[i + 1] === '"') { cur += '"'; i++; } else if (c === '"') q = false; else cur += c;
+      } else if (c === '"') q = true;
+      else if (c === ',') { row.push(cur); cur = ''; } else if (c === '\n') { row.push(cur); rows.push(row); row = []; cur = ''; } else if (c !== '\r') cur += c;
+    }
+    if (cur || row.length) { row.push(cur); rows.push(row); }
+    return rows;
+  }
+
+  // 顧客マスタ (会社名・担当者・住所・電話番号) — 읽기만 함
+  async function loadCustomers() {
+    if (customerCache) return customerCache;
+    const page = await getPage(CUSTOMER_CSV);
+    const rows = parseCsv(page.text);
+    const head = rows.findIndex((r) => r.some((c) => c.includes('会社名')));
+    if (head < 0) throw new Error('顧客マスタ를 읽지 못했습니다 (시트 열람 권한 확인)');
+    const h = rows[head].map(clean);
+    const col = (name) => h.findIndex((c) => c.includes(name));
+    const iName = col('会社名'), iPerson = col('担当'), iAddr = col('住所'), iTel = col('電話');
+    customerCache = rows.slice(head + 1).filter((r) => r[iName]).map((r) => ({
+      name: clean(r[iName]), person: clean(r[iPerson] || ''), addr: clean(r[iAddr] || ''), tel: clean((r[iTel] || '').split(/\n/)[0]),
+    }));
+    return customerCache;
+  }
+
+  function findCustomer(list, cardName) {
+    const key = normName(cardName);
+    if (!key) return null;
+    return list.find((c) => normName(c.name) === key)
+      || list.find((c) => normName(c.name).includes(key) || key.includes(normName(c.name)));
+  }
+
+  // 주소 칩 글자 나누기: 〒우편번호 / 주소 / 회사명 / 담당자 / TEL …
+  function parseChip(text) {
+    const t = clean(text).replace(/^[📍\s]+/u, '');
+    const out = { zip: '', addr: '', company: '', person: '', tel: '', cut: /…|\.\.\./.test(t) };
+    const z = half(t).match(/〒?\s*(\d{3})-?(\d{4})/);
+    if (z) out.zip = z[1] + z[2];
+    const tel = half(t).match(/0\d{1,4}-\d{1,4}-\d{3,4}/);
+    if (tel) out.tel = tel[0];
+    t.split(/\s*[\/／]\s*/).forEach((seg) => {
+      let s = seg.replace(/〒?\s*\d{3}-?\d{4}/, '').replace(/(TEL|電話)[:：]?\s*[\d\-－]+/i, '').trim();
+      if (out.tel) s = s.replace(out.tel, '').trim();
+      if (!s || /^[…\.]+$/.test(s)) return;
+      s = s.replace(/[…]+$/, '').trim();
+      if (!out.addr && /[都道府県市区町村郡]/.test(s) && /\d/.test(s)) out.addr = s;
+      else if (/様$/.test(s) || /^担当/.test(s)) out.person = out.person || s;
+      else if (!out.company) out.company = s;
+      else if (!out.person) out.person = s;
+    });
+    return out;
+  }
+
+  // 주소 한 줄을 20자 × 3칸으로 (건물명 앞의 띄어쓰기에서 먼저 나눔)
+  function splitAddrLine(addr) {
+    const z = zen(addr).replace(/^〒?\s*[０-９\d]{3}[－-]?[０-９\d]{4}\s*/, '');
+    const parts = z.split(/　+/).filter(Boolean);
+    const lines = [];
+    parts.forEach((p) => { for (let i = 0; i < p.length; i += 20) lines.push(p.slice(i, i + 20)); });
+    let merged = lines;
+    if (lines.length > 3) {
+      merged = [];
+      lines.forEach((l) => {
+        if (merged.length && merged[merged.length - 1].length + l.length <= 20) merged[merged.length - 1] += l;
+        else merged.push(l);
+      });
+      while (merged.length > 3) merged[2] += merged.splice(3, 1)[0];
+    }
+    while (merged.length < 3) merged.push('');
+    return merged;
+  }
+
+  function wholesaleCardOf(btn) {
+    let el = btn.parentElement;
+    for (let i = 0; i < 10 && el; i++, el = el.parentElement) {
+      if (el.querySelector('table') && /〒/.test(el.textContent)) return el;
+    }
+    return null;
+  }
+
+  function chipText(card) {
+    const els = Array.from(card.querySelectorAll('*')).filter((e) => /〒\s*\d{3}/.test(e.textContent) && e.textContent.length < 300);
+    els.sort((a, b) => a.textContent.length - b.textContent.length);
+    const el = els[0];
+    if (!el) return '';
+    return el.getAttribute('title') || el.parentElement.getAttribute('title') || el.textContent;
+  }
+
+  function cardTitle(card, chip) {
+    const head = card.textContent;
+    const m = clean(head).match(/^[\s\S]*?(?=選択|\d+品目|〒)/);
+    return clean((m ? m[0] : '').replace(chip, '')).replace(/^[^\p{L}\p{N}]+/u, '');
+  }
+
+  async function buildWholesaleEntry(card) {
+    const chip = chipText(card);
+    const p = parseChip(chip);
+    const title = cardTitle(card, chip);
+    let cust = null;
+    if (!p.tel || !p.person || !p.addr || p.cut) {
+      try { cust = findCustomer(await loadCustomers(), title || p.company); } catch (e) { console.warn('[IS-ENTRY]', e); }
+    }
+    // 칩 글자가 「…」로 잘려 있으면 顧客マスタ 주소를 우선
+    const addr = (p.cut && cust && cust.addr) ? cust.addr : (p.addr || (cust && cust.addr) || '');
+    const zip = p.zip || (half(cust ? cust.addr : '').match(/(\d{3})-?(\d{4})/) || []).slice(1).join('');
+    const telRaw = p.tel || (cust && cust.tel) || '';
+    const company = (cust && cust.name) || p.company || title;
+    const person = (p.person || (cust && cust.person) || '').split(/[、,]/)[0].replace(/\s*様$/, '').trim();
+    if (!zip || !addr) throw new Error(`주소를 읽지 못했습니다.\n칩 내용: ${chip || '(없음)'}`);
+    const tel = splitTel(telRaw);
+    const a = splitAddrLine(addr);
+    const v = {
+      tel1: tel[0] || '', tel2: tel[1] || '', tel3: tel[2] || '',
+      zip1: zip.slice(0, 3), zip2: zip.slice(3, 7),
+      addr1: a[0], addr2: a[1], addr3: a[2],
+      name1: zen(company), name2: zen(person ? person + NAME2_SUFFIX : ''),
+    };
+    return { v, warn: telRaw ? '' : '전화번호를 찾지 못했습니다. IS-ENTRY에서 직접 입력해 주세요.' };
+  }
+
+  function addWholesaleButtons(doc) {
+    if (!doc.body || !doc.body.textContent.includes('ピッキングリストDL')) return;
+    const targets = Array.from(doc.querySelectorAll('button, a'))
+      .filter((b) => clean(b.textContent).includes('ピッキングリストDL') && !b.dataset.ieDone);
+    if (!targets.length) return;
+    ensureStyle(doc);
+    targets.forEach((dl) => {
+      dl.dataset.ieDone = '1';
+      const card = wholesaleCardOf(dl);
+      if (!card || card.textContent.includes('SD納品書DL')) return; // SD 카드는 ②에서 처리
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ie-btn';
+      btn.textContent = '📦 IS-ENTRY 입력';
+      btn.addEventListener('click', async (e) => {
+        e.preventDefault(); e.stopPropagation();
+        btn.classList.add('wait');
+        btn.textContent = '⏳ 주소 확인 중…';
+        try {
+          const { v, warn } = await buildWholesaleEntry(card);
+          sendToEntry(doc, btn, v);
+          if (warn) setTimeout(() => toast(doc, warn, true), 1500);
+        } catch (err) {
+          btn.classList.remove('wait');
+          btn.textContent = '📦 IS-ENTRY 입력';
+          toast(doc, err.message, true);
+        }
+      });
+      dl.insertAdjacentElement('afterend', btn);
+    });
+  }
+
+  // ---------------------------------------------------------------------------
   // ① 슈퍼딜리버리 出荷連絡・出荷準備 화면: 배송지 표 옆에 버튼
   // ---------------------------------------------------------------------------
   function addSdButtons() {
@@ -252,7 +429,7 @@
   setInterval(() => {
     try {
       if (onSd) addSdButtons();
-      else allDocs(document).forEach(addButtons);
+      else allDocs(document).forEach((d) => { addButtons(d); addWholesaleButtons(d); });
     } catch (e) { console.warn('[IS-ENTRY]', e); }
   }, 1000);
 })();
