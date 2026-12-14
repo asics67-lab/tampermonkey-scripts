@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [피킹] 태블릿 피킹 (タブレットピッキング)
 // @namespace    https://github.com/asics67-lab/tampermonkey-scripts
-// @version      1.18.0
+// @version      1.19.0
 // @description  피킹리스트를 인쇄하지 않고 태블릿에서 바로 보면서 피킹. 출고건 선택 → 로케이션 순서로 합친 피킹 화면 → 탭/JAN 스캔으로 체크 → 완료 후 출고건별 仕分けリスト 인쇄.
 // @author       물류팀
 // @match        https://www.platform.co.jp/admin/shipping/packing*
@@ -149,6 +149,23 @@
  *  - 전체 목록 왼쪽 □ 버튼을 누르면 1개씩 체크 (크고 한 개씩 집는 상품용)
  *  - 다 체크된 ✓ 를 누르면 「1개 빼기 / 전부 해제」 선택
  *  - 줄의 나머지 부분을 누르면 지금처럼 그 상품 카드로 이동
+ *
+ *  v1.19.0 (2026-12-08) — 태블릿 2대 동시 피킹 대비
+ *  - 시작 버튼을 누른 순간 한 번 더 서버 목록을 확인하고, 그 사이 다른 태블릿이 가져간 출고건은 자동으로 뺌
+ *  - 「피킹 중」으로 바꾼 뒤 서버에서 실제로 바뀌었는지 확인. 안 바뀐 건은 한 번 더 시도하고, 그래도 안 되면 빼고 시작
+ *  - 「피킹 중」 변경에 실패하면 그냥 시작하지 않고 [다시 시도 / 취소] 선택 (예전엔 경고만 띄우고 시작해서 중복 위험)
+ *  - 불러오기 실패한 출고건은 「피킹 중」을 자동으로 풀어 줌 (예전엔 아무도 안 하는데 계속 피킹 중으로 남았음)
+ *  - [버리고 새로 시작] 하면 이전 피킹의 「피킹 중」도 같이 풀어 줌
+ *  - 이어하기 할 때 시스템에서 이미 풀린 출고건(다른 사람이 PICKING취소·포장)이 있으면 알려 줌
+ *  - 같은 태블릿에서 창을 두 개 열어 진행 상황이 서로 덮어쓰는 것 방지 (다른 창에서 바뀌면 최신으로 다시 읽음)
+ *  - 다른 사람이 피킹 중인지 판단할 때 서버 목록을 우선 (방금 내가 푼 건을 화면만 보고 「다른 사람이 피킹 중」으로 잘못 막던 문제)
+ *
+ *  [v1.19.0] 출고건 1건을 태블릿 2대가 나눠서 피킹 (큰 출고건용)
+ *  - 1번: 출고건 1건으로 시작 → 피킹 화면 위쪽 [👥 둘이 나누기] → 로케이션 순서로 앞쪽 절반만 남음
+ *  - 2번: 같은 출고건 선택 → 「다른 사람이 피킹 중」 창에서 [👥 같이 피킹 (뒤쪽 담당)] → 뒤쪽 절반만 보임
+ *  - 나누는 기준은 두 태블릿이 같은 데이터로 똑같이 계산 (로케이션 순서로 수량 절반). 쿠지 같은 세트는 한쪽에 몰아 줌
+ *  - 상대 몫 상품을 스캔하면 「○번 담당 몫」이라고 알려 줌. 분류 리스트에 「👥 나눠 피킹 1/2」 표시 → 두 장 합쳐서 포장
+ *  - 나눈 피킹의 [취소]는 「내 몫만 그만두기」(피킹 중 유지) / 「둘 다 그만두기」(피킹 중 풀기) 중 선택
  * ============================================================
  */
 
@@ -767,7 +784,7 @@
             el.id = 'tm-tablet-pick-resume';
             el.type = 'button';
             el.style.cssText = 'position:fixed;right:16px;bottom:96px;z-index:99998;background:#0f766e;color:#fff;border:none;border-radius:28px;padding:14px 22px;font-size:17px;font-weight:bold;box-shadow:0 6px 18px rgba(0,0,0,.3);';
-            el.onclick = () => openPicker(loadBatch());
+            el.onclick = () => resumeBatch(loadBatch());
             document.body.appendChild(el);
         }
         const st = batchStats(b);
@@ -803,6 +820,7 @@
                 const rest = boxes.filter(b => !takenBoxes.includes(b));
                 modal(`다음 출고건은 이미 <b style="color:#dc2626">다른 사람이 피킹 중</b>입니다:<br><b>${names}</b>`, [
                     ...(rest.length ? [{ label: `제외하고 시작 (${rest.length}건)`, color: '#0f766e', fn: () => checkIssueAndStart(rest) }] : []),
+                    ...(boxes.length === 1 ? [{ label: '👥 같이 피킹 (뒤쪽 담당)', color: '#7c3aed', fn: () => startJoin(boxes[0]) }] : []),
                     { label: '취소', color: '#6b7280', fn: () => location.reload() }
                 ]);
                 return;
@@ -825,8 +843,22 @@
         if (cur) {
             const st = batchStats(cur);
             modal(`진행 중이던 피킹이 있습니다 (${st.picked}/${st.total}).<br>버리고 새로 시작할까요?`, [
-                { label: '이어서 하기', color: '#0f766e', fn: () => openPicker(cur) },
-                { label: '버리고 새로 시작', color: '#dc2626', fn: go },
+                { label: '이어서 하기', color: '#0f766e', fn: () => resumeBatch(cur) },
+                { label: '버리고 새로 시작', color: '#dc2626', fn: async () => {
+                    // [v1.19.0] 이전 피킹의 「피킹 중」을 풀어야 다른 사람이 가져갈 수 있음
+                    const ov = overlayMsg('이전 피킹의 「피킹 중」 푸는 중...');
+                    const ok = await cancelSystemPicking(cur.orders);
+                    ov.close();
+                    if (!ok) {
+                        const v = await ask(`이전 피킹(출고 ${cur.orders.length}건)의 「피킹 중」을 풀지 못했습니다.<br><span style="font-size:14px;color:#475569">그대로 두면 아무도 안 하는데 계속 피킹 중으로 남습니다. 출고관리 화면의 「PICKING취소」로 풀어 주세요.</span>`, [
+                            { label: '그래도 새로 시작', color: '#dc2626', v: 'go' },
+                            { label: '취소', color: '#6b7280', v: 'stop' }
+                        ]);
+                        if (v !== 'go') return;
+                    }
+                    clearBatch(); injectResumeButton();
+                    go();
+                } },
                 { label: '취소', color: '#6b7280' }
             ]);
         } else go();
@@ -839,26 +871,39 @@
     function isRowPicking(tr) {
         return !!tr && Array.from(tr.querySelectorAll('small.text-danger, .text-danger')).some(el => el.textContent.trim() === 'Picking...');
     }
-    async function findTakenIds(tasks) {
-        const taken = new Set();
-        // 지금 화면 기준
-        tasks.forEach(t => {
-            const box = document.querySelector(`input.sub_checkbox[data-id="${t.id}"][data-type="${t.type}"]`);
-            if (box && isRowPicking(box.closest('tr'))) taken.add(t.id + ':' + t.type);
-        });
-        // 서버 최신 목록 기준 (다른 태블릿이 방금 시작한 건)
+    // [v1.19.0] 서버 최신 목록에서 각 출고건의 상태: 'picking' / 'free' / 'gone'(목록에 없음). 서버를 못 읽으면 null
+    async function fetchPickingState(tasks) {
         try {
             const res = await fetch(location.href, { credentials: 'include', cache: 'no-store' });
-            if (res.ok) {
-                const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
-                tasks.forEach(t => {
-                    const box = doc.querySelector(`input.sub_checkbox[data-id="${t.id}"][data-type="${t.type}"]`);
-                    if (box && isRowPicking(box.closest('tr'))) taken.add(t.id + ':' + t.type);
-                });
-            }
-        } catch (e) { console.warn('[태블릿피킹] 최신 상태 확인 실패(화면 기준으로만 확인)', e); }
+            if (!res.ok) return null;
+            const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
+            const st = new Map();
+            tasks.forEach(t => {
+                const box = doc.querySelector(`input.sub_checkbox[data-id="${t.id}"][data-type="${t.type}"]`);
+                st.set(t.id + ':' + t.type, !box ? 'gone' : (isRowPicking(box.closest('tr')) ? 'picking' : 'free'));
+            });
+            return st;
+        } catch (e) { console.warn('[태블릿피킹] 최신 상태 확인 실패', e); return null; }
+    }
+    async function findTakenIds(tasks) {
+        const taken = new Set();
+        const st = await fetchPickingState(tasks);
+        if (st) {
+            // 서버 최신 목록 기준 (다른 태블릿이 방금 시작한 건 포함)
+            // 「미피킹만」 보기에서는 피킹 중인 건이 목록에서 사라지므로, 사라진 건도 가져간 것으로 봄
+            const freeOnly = document.querySelector('select[name="s_picking"]')?.value === '2' || /[?&]s_picking=2(&|$)/.test(location.search);
+            st.forEach((v, k) => { if (v === 'picking' || (freeOnly && v === 'gone')) taken.add(k); });
+        } else {
+            // 서버를 못 읽었을 때만 지금 화면 기준
+            tasks.forEach(t => {
+                const box = document.querySelector(`input.sub_checkbox[data-id="${t.id}"][data-type="${t.type}"]`);
+                if (box && isRowPicking(box.closest('tr'))) taken.add(t.id + ':' + t.type);
+            });
+        }
         return taken;
     }
+    const taskKey = (t) => t.id + ':' + t.type;
+    const ask = (html, opts) => new Promise(res => modal(html, opts.map(o => ({ label: o.label, color: o.color, fn: () => res(o.v) }))));
     async function markSystemPicking(tasks) {
         try {
             const form = document.getElementById('search-form');
@@ -880,15 +925,141 @@
         });
     }
 
+    /* ---------- [v1.19.0] 출고건 1건을 둘이 나눠 피킹 ----------
+     *  두 태블릿이 같은 출고건 데이터로 똑같은 결과가 나오도록 계산 (서로 통신하지 않음)
+     *  로케이션 순서로 줄을 세우고 수량 합이 절반이 될 때까지 = 1번(앞쪽), 나머지 = 2번(뒤쪽)
+     *  쿠지는 같은 세트(같은 기본 JAN) 줄을 한쪽에 몰아 줌 */
+    const PART_NAME = { 1: '1번 · 앞쪽', 2: '2번 · 뒤쪽' };
+    function splitPartOf(lines) {
+        const groups = new Map();
+        lines.forEach(l => {
+            const g = l.isKuji ? 'K' + l.janBase : l.key;
+            if (!groups.has(g)) groups.set(g, { loc: l.loc, keys: [], total: 0, first: l.key });
+            const x = groups.get(g);
+            x.keys.push(l.key); x.total += l.total;
+            if (locCompare(l.loc, x.loc) < 0) x.loc = l.loc;
+        });
+        const arr = Array.from(groups.values()).sort((a, b) => locCompare(a.loc, b.loc) || a.first.localeCompare(b.first, 'en', { numeric: true }));
+        const total = arr.reduce((a, g) => a + g.total, 0);
+        const part = new Map();
+        let cum = 0;
+        arr.forEach(g => { const pt = cum < total / 2 ? 1 : 2; g.keys.forEach(k => part.set(k, pt)); cum += g.total; });
+        return part;
+    }
+    function applySplit(batch, part) {
+        if (batch.orders.length !== 1) return false;
+        const all = batch.allLines || batch.lines;
+        const pm = splitPartOf(all);
+        const mine = all.filter(l => pm.get(l.key) === part);
+        const other = all.filter(l => pm.get(l.key) !== part);
+        if (!mine.length || !other.length) return false;
+        batch.allLines = all;
+        batch.lines = mine;
+        batch.split = { part: part };
+        const o = batch.orders[0];
+        o.requests = [`👥 나눠 피킹 ${part}/2 (${part === 1 ? '앞쪽' : '뒤쪽'}) · 다른 태블릿 몫과 합쳐서 포장`].concat((o.requests || []).filter(x => !/^👥 나눠 피킹/.test(x)));
+        Object.keys(batch.picked).forEach(k => { if (!mine.some(l => l.key === k)) delete batch.picked[k]; });
+        return true;
+    }
+    function onSplitClick() {
+        const b = PK.batch;
+        if (b.split) {
+            modal(`이 피킹은 둘이 나눈 것 중 <b>${PART_NAME[b.split.part]}</b> 담당입니다.<br><span style="font-size:14px;color:#475569">상대 태블릿 몫은 이 화면에 나오지 않습니다.</span>`, [{ label: 'OK', color: '#6b7280' }]);
+            return;
+        }
+        if (b.orders.length !== 1) { modal('둘이 나누기는 출고건 <b>1건</b>으로 시작한 피킹에서만 쓸 수 있습니다.', [{ label: 'OK', color: '#6b7280' }]); return; }
+        const pm = splitPartOf(b.lines);
+        const p1 = b.lines.filter(l => pm.get(l.key) === 1), p2 = b.lines.filter(l => pm.get(l.key) === 2);
+        if (!p1.length || !p2.length) { modal('상품 줄이 하나뿐이라 나눌 수 없습니다.', [{ label: 'OK', color: '#6b7280' }]); return; }
+        const done2 = p2.filter(l => (b.picked[l.key] || 0) > 0);
+        if (done2.length) {
+            modal(`뒤쪽(2번 몫) 줄을 이미 집었습니다.<br><b>${done2.slice(0, 6).map(l => 'No.' + esc(l.no) + ' ' + esc(l.loc)).join(', ')}${done2.length > 6 ? ' …' : ''}</b><br><span style="font-size:14px;color:#475569">그대로 나누면 2번이 같은 상품을 또 집습니다. 이 줄들의 체크를 빼고 상품을 제자리에 둔 뒤 다시 눌러 주세요.</span>`, [{ label: 'OK', color: '#6b7280' }]);
+            return;
+        }
+        const sum = (arr) => arr.reduce((a, l) => a + l.total, 0);
+        const lastLoc = p1.map(l => l.loc).sort(locCompare).pop();
+        modal(`이 출고건을 둘이 나눌까요?<br><br>이 태블릿: <b>앞쪽 ${p1.length}줄 · ${sum(p1)}개</b> (로케이션 ~${esc(lastLoc)})<br>다른 태블릿: <b>뒤쪽 ${p2.length}줄 · ${sum(p2)}개</b><br><br><span style="font-size:14px;color:#475569">다른 태블릿에서 같은 출고건을 선택하고 [📱 태블릿 피킹] → [👥 같이 피킹 (뒤쪽 담당)]을 누르게 해 주세요.</span>`, [
+            { label: '👥 나누기', color: '#7c3aed', fn: () => { applySplit(b, 1); saveBatch(b); PK.oi = 0; updateSplitUI(); render(); toastMsg('앞쪽 절반만 남겼습니다', true); } },
+            { label: '취소', color: '#6b7280' }
+        ]);
+    }
+    function updateSplitUI() {
+        if (!PK) return;
+        const b = PK.batch;
+        const btn = PK.root.querySelector('[data-act="split"]');
+        const ttl = PK.root.querySelector('.hd .ttl');
+        if (btn) {
+            btn.style.display = (b.orders.length === 1 || b.split) ? '' : 'none';
+            btn.textContent = b.split ? `👥 ${PART_NAME[b.split.part]}` : '👥 둘이 나누기';
+        }
+        if (ttl) ttl.textContent = b.split ? `📱 피킹 (${b.split.part}/2)` : '📱 피킹';
+    }
+    // 2번 태블릿: 다른 사람이 피킹 중인 출고건 1건의 뒤쪽 절반으로 시작 (「피킹 중」은 이미 걸려 있으므로 건드리지 않음)
+    async function startJoin(box) {
+        const t = readSelectedTasks([box])[0];
+        const csrf = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+        const ov = overlayMsg('데이터 불러오는 중...');
+        let d = null;
+        try { d = await fetchOrder(t, csrf); } catch (e) { console.error('[태블릿피킹] 출고건 읽기 실패', t, e); }
+        ov.close();
+        if (!d || !d.items.length) { modal('상품 데이터를 불러오지 못했습니다. 화면을 새로고침한 뒤 다시 시도해 주세요.', [{ label: 'OK', color: '#6b7280' }]); return; }
+        const order = { id: t.id, outNum: t.outNum, receiver: t.receiver, isOcean: t.isOcean, type: t.type, items: d.items, requests: d.requests, requirementMsg: d.requirementMsg };
+        const batch = { id: 'B' + Date.now(), createdAt: new Date().toISOString(), orders: [order], lines: buildLines([order]), picked: {}, failed: [] };
+        if (!applySplit(batch, 2)) { modal('이 출고건은 상품 줄이 하나뿐이라 나눌 수 없습니다.', [{ label: 'OK', color: '#6b7280' }]); return; }
+        saveBatch(batch);
+        openPicker(batch);
+        modal(`<b>뒤쪽 절반</b>만 보입니다.<br><span style="font-size:15px;color:#dc2626">1번 태블릿에서도 [👥 둘이 나누기]를 눌렀는지 꼭 확인해 주세요.</span><br><span style="font-size:13px;color:#475569">안 누르면 1번 화면에는 전체가 그대로 나와서 같은 상품을 둘이 집게 됩니다.</span>`, [{ label: '확인했습니다', color: '#7c3aed' }]);
+    }
+
     async function startBatch(boxes) {
-        const tasks = readSelectedTasks(boxes);
-        const ovMark = overlayMsg('피킹 중으로 변경 중...');
-        const marked = await markSystemPicking(tasks);
-        ovMark.close();
+        let tasks = readSelectedTasks(boxes);
+        const notes = [];
+        // [v1.19.0] ① 시작 직전에 한 번 더 확인 (앞 확인과 이 사이에 다른 태블릿이 가져갔을 수 있음)
+        const ov0 = overlayMsg('다른 태블릿과 겹치는지 다시 확인 중...');
+        const taken = await findTakenIds(tasks);
+        ov0.close();
+        if (taken.size) {
+            const gone = tasks.filter(t => taken.has(taskKey(t)));
+            tasks = tasks.filter(t => !taken.has(taskKey(t)));
+            if (!tasks.length) {
+                modal(`방금 다른 사람이 선택한 출고건을 모두 가져갔습니다.<br><b>${gone.map(t => esc(t.outNum)).join(', ')}</b>`, [{ label: '새로고침', color: '#0f766e', fn: () => location.reload() }]);
+                return;
+            }
+            notes.push(`방금 다른 사람이 가져가서 뺀 출고건: <b>${gone.map(t => esc(t.outNum)).join(', ')}</b>`);
+        }
+        // [v1.19.0] ② 「피킹 중」으로 변경. 실패하면 시작하지 않음 (다른 태블릿에 그대로 보여서 중복됨)
+        for (;;) {
+            const ovMark = overlayMsg('피킹 중으로 변경 중...');
+            const ok = await markSystemPicking(tasks);
+            ovMark.close();
+            if (ok) break;
+            const v = await ask('시스템을 「피킹 중」으로 바꾸지 못했습니다.<br><span style="font-size:14px;color:#475569">이대로 시작하면 다른 태블릿에도 같은 출고건이 보여서 중복으로 피킹할 수 있습니다.</span>', [
+                { label: '다시 시도', color: '#0f766e', v: 'retry' },
+                { label: '취소', color: '#6b7280', v: 'stop' }
+            ]);
+            if (v !== 'retry') return;
+        }
+        // [v1.19.0] ③ 서버에서 실제로 「피킹 중」이 됐는지 확인. 안 된 건은 한 번 더, 그래도 안 되면 뺌
+        const ovChk = overlayMsg('「피킹 중」 반영 확인 중...');
+        let st = await fetchPickingState(tasks);
+        let notMarked = st ? tasks.filter(t => st.get(taskKey(t)) === 'free') : [];
+        if (notMarked.length) {
+            await markSystemPicking(notMarked);
+            st = await fetchPickingState(notMarked);
+            notMarked = st ? notMarked.filter(t => st.get(taskKey(t)) === 'free') : [];
+        }
+        ovChk.close();
+        if (notMarked.length) {
+            tasks = tasks.filter(t => !notMarked.includes(t));
+            notes.push(`「피킹 중」으로 바뀌지 않아 뺀 출고건: <b>${notMarked.map(t => esc(t.outNum)).join(', ')}</b><br><span style="font-size:13px;color:#475569">(다른 사람과 겹칠 수 있어 이번 피킹에서 제외했습니다)</span>`);
+            if (!tasks.length) { modal(notes.join('<br><br>'), [{ label: '새로고침', color: '#6b7280', fn: () => location.reload() }]); return; }
+        }
+        if (!st) notes.push('<span style="font-size:14px">서버 목록을 다시 읽지 못해 「피킹 중」 반영은 확인하지 못했습니다.</span>');
         const csrf = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
         const ov = overlayMsg(`데이터 불러오는 중... (0 / ${tasks.length})`);
         let done = 0;
         const failed = [];
+        const failedTasks = [];
         const orders = await runLimited(tasks, 6, async (t) => {
             try {
                 const d = await fetchOrder(t, csrf);
@@ -896,14 +1067,18 @@
             } catch (e) {
                 console.error('[태블릿피킹] 출고건 읽기 실패', t, e);
                 failed.push(t.outNum);
+                failedTasks.push(t);
                 return null;
             } finally {
                 done++; ov.set(`데이터 불러오는 중... (${done} / ${tasks.length})`);
             }
         });
         ov.close();
+        // [v1.19.0] 목록에 못 넣은 출고건(불러오기 실패·상품 0개)은 「피킹 중」을 풀어서 다른 사람이 할 수 있게
+        orders.forEach((o, i) => { if (o && !o.items.length) failedTasks.push(tasks[i]); });
+        const released = failedTasks.length ? await cancelSystemPicking(failedTasks) : true;
         const okOrders = orders.filter(o => o && o.items.length);
-        if (!okOrders.length) { modal('상품 데이터를 불러오지 못했습니다. 화면을 새로고침한 뒤 다시 시도해 주세요.', [{ label: 'OK', color: '#6b7280' }]); return; }
+        if (!okOrders.length) { modal(`상품 데이터를 불러오지 못했습니다. 화면을 새로고침한 뒤 다시 시도해 주세요.${released ? '' : '<br><span style="font-size:14px;color:#dc2626">「피킹 중」을 풀지 못했습니다. 출고관리 화면의 「PICKING취소」로 풀어 주세요.</span>'}`, [{ label: 'OK', color: '#6b7280' }]); return; }
         const batch = {
             id: 'B' + Date.now(),
             createdAt: new Date().toISOString(),
@@ -914,9 +1089,42 @@
         };
         saveBatch(batch);
         openPicker(batch);
-        if (!marked) modal('시스템을 「피킹 중」으로 바꾸지 못했습니다.<br>다른 사람에게도 같은 출고건이 보일 수 있습니다. 관리자에게 확인해 주세요.', [{ label: 'OK', color: '#6b7280' }]);
-        if (failed.length) modal(`다음 출고건은 불러오지 못해 목록에 들어가지 않았습니다:<br><b>${failed.map(esc).join(', ')}</b>`, [{ label: 'OK', color: '#6b7280' }]);
+        if (failedTasks.length) notes.push(`불러오지 못해 목록에 넣지 않은 출고건: <b>${failedTasks.map(t => esc(t.outNum)).join(', ')}</b><br><span style="font-size:13px;color:${released ? '#475569' : '#dc2626'}">${released ? '「피킹 중」은 풀어 두었습니다.' : '「피킹 중」을 풀지 못했습니다. 출고관리 화면의 「PICKING취소」로 풀어 주세요.'}</span>`);
+        if (notes.length) modal(notes.join('<br><br>'), [{ label: 'OK', color: '#6b7280' }]);
     }
+
+    // [v1.19.0] 이어하기: 그 사이 시스템에서 「피킹 중」이 풀린 출고건(다른 사람이 PICKING취소·포장)이 있으면 알려 줌
+    async function resumeBatch(b) {
+        if (!b) { injectResumeButton(); return; }
+        if (!isPackingList()) { openPicker(b); return; }
+        const ov = overlayMsg('출고건 상태 확인 중...');
+        const st = await fetchPickingState(b.orders.filter(o => o.id));
+        ov.close();
+        const freed = st ? b.orders.filter(o => o.id && st.get(taskKey(o)) === 'free') : [];
+        if (!freed.length) { openPicker(b); return; }
+        const v = await ask(`다음 출고건은 시스템에서 「피킹 중」이 <b style="color:#dc2626">풀려 있습니다</b>.<br><b>${freed.map(o => esc(o.outNum)).join(', ')}</b><br><span style="font-size:14px;color:#475569">누가 PICKING취소를 했거나 다른 사람이 가져갔을 수 있습니다. 확인 후 계속해 주세요.</span>`, [
+            { label: '다시 「피킹 중」으로 잡고 계속', color: '#0f766e', v: 'mark' },
+            { label: '그대로 계속', color: '#6b7280', v: 'go' }
+        ]);
+        if (v === 'mark') await markSystemPicking(freed.map(o => ({ id: o.id, type: o.type })));
+        openPicker(b);
+    }
+
+    // [v1.19.0] 같은 태블릿에서 창을 두 개 열었을 때: 다른 창에서 바뀌면 이 창도 최신으로
+    window.addEventListener('storage', (e) => {
+        if (e.key !== STORE_KEY) return;
+        const nb = loadBatch();
+        if (PK && PK.batch) {
+            if (!nb || nb.id !== PK.batch.id) {
+                closePicker(true);
+                modal('다른 창에서 이 피킹이 끝났거나 바뀌었습니다.<br>창은 하나만 써 주세요.', [{ label: 'OK', color: '#6b7280', fn: () => injectResumeButton() }]);
+                return;
+            }
+            PK.batch.picked = nb.picked;
+            try { render(); } catch (err) {}
+        }
+        injectResumeButton();
+    });
 
     function batchStats(b) {
         let total = 0, picked = 0, linesDone = 0;
@@ -1157,6 +1365,7 @@
                 <div class="ttl">📱 피킹</div>
                 <div class="prog"><div class="ptxt"></div><div class="bar"><i></i></div></div>
                 <button class="hb" data-act="all" style="background:#1d4ed8">📋 전체 목록</button>
+                <button class="hb" data-act="split" style="background:#7c3aed">👥 둘이 나누기</button>
                 <button class="hb" data-act="cam">📷 카메라</button>
                 <button class="hb" data-act="pause">⏸ 중단</button>
                 <button class="hb" data-act="cancel" style="background:#7f1d1d">✖ 취소</button>
@@ -1192,6 +1401,7 @@
                 else if (a === 'cam') openCamera();
                 else if (a === 'all') openAllList();
                 else if (a === 'cancel') onCancelBatch();
+                else if (a === 'split') onSplitClick();
                 return;
             }
             const zb = e.target.closest('[data-zoom]');
@@ -1238,6 +1448,7 @@
         };
         document.addEventListener('keydown', PK.onKey, true);
 
+        updateSplitUI();
         render();
         injectResumeButton();
         refreshKujiSheet(false);
@@ -1640,6 +1851,9 @@
                 modal(`이 상품은 지금 출고건(<b>${esc(b.orders[PK.oi].outNum)}</b>)이 아니라<br><b style="color:#dc2626">${ois.map(i => esc(b.orders[i].outNum)).join(', ')}</b> 출고건 상품입니다.`,
                     ois.map(i => ({ label: `${b.orders[i].outNum}(으)로 이동`, color: '#0f766e', fn: () => { PK.oi = i; render(); PK.root.querySelector('.list').scrollTop = 0; } }))
                         .concat([{ label: '닫기', color: '#6b7280' }]));
+            } else if (b.split && b.allLines && b.allLines.some(match)) {
+                const op = b.split.part === 1 ? 2 : 1;
+                toastMsg(`이 상품은 <b>${PART_NAME[op]}</b> 담당 몫입니다<br><span style="font-size:16px">집지 말고 제자리에 두세요</span>`, false);
             } else {
                 toastMsg(`목록에 없는 JAN<br><span style="font-size:16px">${esc(raw)}</span>`, false);
             }
@@ -1742,6 +1956,23 @@
     // [v1.1.0] 피킹 취소: 시스템 Picking 상태를 풀어서 다른 사람이 가져갈 수 있게 함
     function onCancelBatch() {
         const b = PK.batch;
+        if (b.split) {
+            modal(`나눠서 하는 피킹(${PART_NAME[b.split.part]})을 취소할까요?`, [
+                { label: '내 몫만 그만두기', color: '#dc2626', fn: () => {
+                    modal('이 태블릿의 진행만 지웠습니다.<br><span style="font-size:14px;color:#475569">「피킹 중」은 그대로입니다 (상대 태블릿이 계속 진행). 내 몫은 상대에게 맡기거나 다시 [같이 피킹]으로 시작해 주세요.</span>', [{ label: 'OK', color: '#6b7280', fn: () => location.reload() }]);
+                    clearBatch(); closePicker(true);
+                } },
+                { label: '둘 다 그만두기 (피킹 중 풀기)', color: '#7f1d1d', fn: async () => {
+                    const ov = overlayMsg('취소 중...');
+                    const ok = await cancelSystemPicking(b.orders);
+                    ov.close();
+                    if (!ok) { modal('시스템 피킹 취소에 실패했습니다.<br>출고관리 화면의 「PICKING취소」로 풀어 주세요.', [{ label: 'OK', color: '#6b7280' }]); return; }
+                    clearBatch(); closePicker(); location.reload();
+                } },
+                { label: '돌아가기', color: '#6b7280' }
+            ], true);
+            return;
+        }
         modal(`이 피킹(출고 ${b.orders.length}건)을 취소할까요?<br><span style="font-size:14px;color:#475569">시스템의 「피킹 중」을 풀어서 다른 사람이 피킹할 수 있는 상태로 되돌립니다.</span>`, [
             { label: '취소하기', color: '#dc2626', fn: async () => {
                 const ov = overlayMsg('취소 중...');
