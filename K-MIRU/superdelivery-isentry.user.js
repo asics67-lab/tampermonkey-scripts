@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         슈퍼딜리버리 → IS-ENTRY 주소 자동입력
 // @namespace    platform-logi
-// @version      4.1
+// @version      4.2
 // @description  [IS-ENTRY 입력] 버튼 → 배송지를 #ISENTRY 형식으로 복사해 오토핫키(isentry-auto.ahk)가 福山 is-2 エントリー에 자동 입력. ① 슈퍼딜리버리 出荷連絡・出荷準備 화면 ② 物流・入出荷管理ポータル SD出荷 카드(SD受付番号로 슈퍼딜리버리에서 배송지 조회) ③ 포털 出荷登録(卸売) 카드(주소 칩 + 顧客マスタ)
 // @match        https://www.superdelivery.com/l/management/sales/preshipping/*
 // @match        https://www.superdelivery.com/l/management/sales/juchuu/*
@@ -330,21 +330,52 @@
     return clean((m ? m[0] : '').replace(chip, '')).replace(/^[^\p{L}\p{N}]+/u, '');
   }
 
+  // 주소 오배송 방지: 都道府県과 지점명이 맞는지 확인
+  const PREFS = '北海道|青森|岩手|宮城|秋田|山形|福島|茨城|栃木|群馬|埼玉|千葉|東京|神奈川|新潟|富山|石川|福井|山梨|長野|岐阜|静岡|愛知|三重|滋賀|京都|大阪|兵庫|奈良|和歌山|鳥取|島根|岡山|広島|山口|徳島|香川|愛媛|高知|福岡|佐賀|長崎|熊本|大分|宮崎|鹿児島|沖縄';
+  const CITY_PREF = { 札幌: '北海道', 仙台: '宮城', 横浜: '神奈川', 川崎: '神奈川', 名古屋: '愛知', 神戸: '兵庫', 博多: '福岡', 北九州: '福岡', 梅田: '大阪', 心斎橋: '大阪', 難波: '大阪', 渋谷: '東京', 新宿: '東京', 池袋: '東京', 原宿: '東京' };
+  const prefOf = (addr) => { const m = zen(addr).replace(/[０-９]/g, '').match(new RegExp('(' + PREFS + ')')); return m ? m[1] : ''; };
+  const placeOf = (name) => {
+    const n = clean(name);
+    const m = n.match(new RegExp('(' + PREFS + ')'));
+    if (m) return m[1];
+    const c = Object.keys(CITY_PREF).find((k) => n.includes(k));
+    return c ? CITY_PREF[c] : '';
+  };
+
   async function buildWholesaleEntry(card) {
     const chip = chipText(card);
     const p = parseChip(chip);
     const title = cardTitle(card, chip);
     let cust = null;
-    if (!p.tel || !p.person || !p.addr || p.cut) {
-      try { cust = findCustomer(await loadCustomers(), title || p.company); } catch (e) { console.warn('[IS-ENTRY]', e); }
-    }
-    // 칩 글자가 「…」로 잘려 있으면 顧客マスタ 주소를 우선
-    const addr = (p.cut && cust && cust.addr) ? cust.addr : (p.addr || (cust && cust.addr) || '');
-    const zip = p.zip || (half(cust ? cust.addr : '').match(/(\d{3})-?(\d{4})/) || []).slice(1).join('');
+    try { cust = findCustomer(await loadCustomers(), title || p.company); } catch (e) { console.warn('[IS-ENTRY]', e); }
+    // 칩 글자가 「…」로 잘려 있으면 顧客マスタ 주소를 우선 (우편번호도 같은 곳에서)
+    const useMaster = !!(p.cut && cust && cust.addr);
+    const addr = useMaster ? cust.addr : (p.addr || (cust && cust.addr) || '');
+    const masterZip = (half(cust ? cust.addr : '').match(/(\d{3})-?(\d{4})/) || []).slice(1).join('');
+    const zip = useMaster ? (masterZip || p.zip) : (p.zip || masterZip);
     const telRaw = p.tel || (cust && cust.tel) || '';
     const company = (cust && cust.name) || p.company || title;
     const person = (p.person || (cust && cust.person) || '').split(/[、,]/)[0].replace(/\s*様$/, '').trim();
     if (!zip || !addr) throw new Error(`주소를 읽지 못했습니다.\n칩 내용: ${chip || '(없음)'}`);
+
+    // ── 오배송 방지 확인 ──
+    const addrPref = prefOf(addr);
+    const problems = [];
+    const namePlace = placeOf(title) || placeOf(company);
+    if (namePlace && addrPref && namePlace !== addrPref) {
+      problems.push(`받는 곳 이름은 「${namePlace}」인데 주소는 「${addrPref}」입니다.`);
+    }
+    if (cust && cust.addr && prefOf(cust.addr) && addrPref && prefOf(cust.addr) !== addrPref) {
+      problems.push(`포털 주소(${addrPref})와 顧客マスタ 주소(${prefOf(cust.addr)})가 다릅니다.`);
+    }
+    if (problems.length) {
+      throw new Error('⚠ 주소 확인 필요 — 입력하지 않았습니다\n' + problems.join('\n')
+        + `\n\n받는 곳: ${title || company}`
+        + `\n포털 주소: ${p.addr || '(없음)'}`
+        + `\n顧客マスタ: ${cust ? cust.name + ' / ' + cust.addr : '(찾지 못함)'}`
+        + '\n\n맞는 주소를 확인한 뒤 IS-ENTRY에 직접 입력해 주세요.');
+    }
+
     const tel = splitTel(telRaw);
     const a = splitAddrLine(addr);
     const v = {
@@ -418,7 +449,7 @@
     GM_setClipboard(out, 'text');
     btn.classList.remove('wait'); btn.classList.add('done');
     btn.textContent = '✔ 전송됨 (다시 누르면 재입력)';
-    toast(doc, `${v.name1}  ${v.name2}\n〒${v.zip1}-${v.zip2}  ${v.tel1}-${v.tel2}-${v.tel3}\n${v.addr1}${v.addr2}${v.addr3}\n→ IS-ENTRY 자동 입력`);
+    toast(doc, `【${prefOf(v.addr1) || '?'}】 ${v.name1}  ${v.name2}\n〒${v.zip1}-${v.zip2}  ${v.tel1}-${v.tel2}-${v.tel3}\n${v.addr1}${v.addr2}${v.addr3}\n→ IS-ENTRY 자동 입력`);
   }
 
   // ---------------------------------------------------------------------------
