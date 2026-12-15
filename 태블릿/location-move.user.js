@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [物流] ロケーション移動（一括編集・印刷）
 // @namespace    https://github.com/asics67-lab/tampermonkey-scripts
-// @version      9.8
+// @version      9.9
 // @description  入荷トラッキング画面：ロケーション一括移動・ラベル印刷。v9.0 スキャンだけで追加・ロケーションスキャン指定・確認ダイアログ削減・タブレット対応
 // @author       物流チーム
 // @match        https://www.platform.co.jp/admin/store/trackingno*
@@ -15,6 +15,11 @@
 
 /* =====================================================================
  *  [2] 로케이션 이동 v9.8  — /admin/store/trackingno
+ *  v9.9 (2026-12-15): 라벨이 세로로 나오고 처음 인쇄 미리보기가 안 뜨던 문제 수정 — 입고 라벨과 같은 방식으로 맞춤
+ *    - 인쇄 여백 0(@page margin:0, v9.5) 설정 삭제 (입고 라벨에는 없는 설정)
+ *    - 저장 버튼을 누르는 순간 인쇄 창을 먼저 열고, 저장이 끝나면 라벨을 채워 넣음 (저장 후에 창을 열면 브라우저가 자동 인쇄를 막음)
+ *    - 단건 Print는 이름 붙은 창 대신 항상 새 창으로 열기 (이전 라벨 탭이 뒤에 남아 있으면 그 탭에 열려 미리보기가 안 뜸)
+ *    - 인쇄가 끝나면(인쇄·취소 모두) 라벨 창이 자동으로 닫힘 (입고 라벨 v1.5.4와 동일)
  *  v9.8 (2026-11-13): 포장목록 2분마다 자동 조회 삭제 → 화면 열 때·이동 창 열 때만 조회 (서버 부하 줄이기)
  * ===================================================================== */
 
@@ -913,10 +918,8 @@
                 <title>ラベル印刷</title>
                 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
                 <style>
-                    /* [v9.5] 인쇄 여백 0 → 브라우저가 라벨을 축소하지 않고, 날짜·about:blank 머리글/바닥글도 안 찍힘 */
-                    @page { margin: 0; }
-                    html, body { margin: 0; padding: 0; }
-                    body { font-family: "Malgun Gothic", sans-serif; background: #fff; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+                    /* [v9.9] v9.5의 @page { margin: 0 } 삭제 — 입고 라벨과 같은 인쇄 설정(가로 출력)으로 맞춤 */
+                    body { margin: 0; padding: 0; font-family: "Malgun Gothic", sans-serif; background: #fff; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
                     .page { page-break-after: always; width: 100%; display: flex; flex-direction: column; align-items: center; padding: 1mm 0; }
                     .container { width: 55mm; height: 45mm; border: 1.5px solid #000; box-sizing: border-box; display: flex; flex-direction: column; justify-content: space-between; position: relative; overflow: hidden; background-color: #fff; }
 
@@ -953,9 +956,20 @@
                 <div class="no-print" style="text-align:center;margin:10px;"><button onclick="window.print()" style="padding:10px 30px; font-weight:bold; cursor:pointer;">印刷する</button></div>
                 ${labelsHTML}
                 <script>
+                    /* [v9.9] 인쇄가 끝나면(인쇄/취소 모두) 이 창을 닫고 원래 화면으로 포커스를 돌려줌 (입고 라벨과 동일) */
+                    var __closing = false;
+                    function closeLabelWindow() {
+                        if (__closing) return;
+                        __closing = true;
+                        setTimeout(function() {
+                            try { if (window.opener && !window.opener.closed) window.opener.focus(); } catch(e) {}
+                            try { window.close(); } catch(e) {}
+                        }, 300);
+                    }
+                    window.onafterprint = closeLabelWindow;
                     window.onload = function() {
                         ${qrScripts}
-                        setTimeout(function() { window.print(); }, 400);
+                        setTimeout(function() { window.print(); closeLabelWindow(); }, 400);
                     };
                 </script>
             </body>
@@ -1702,7 +1716,7 @@
         }
 
         const html = generateCustomLabelHTML(labelsToPrint);
-        const win = window.open('about:blank', `_blank_print_${trackingNo}`, 'width=800,height=600');
+        const win = window.open('about:blank', '_blank', 'width=600,height=550'); // [v9.9] 항상 새 창 (이름 붙은 창 재사용 안 함)
         if (win) {
             win.document.open();
             win.document.write(html);
@@ -1848,13 +1862,21 @@
 
     // [v9.2] 저장은 순서대로 한 건씩 처리 (빠르게 연속으로 눌러도 꼬이지 않게)
     let __saveChain = Promise.resolve();
+    // [v9.9] 버튼·스캔 순간에 인쇄 창을 먼저 열어 둠 (저장이 끝난 뒤에 열면 브라우저가 자동 인쇄 미리보기를 막음)
+    function openPrintWindowEarly() {
+        const w = window.open('about:blank', '_blank', 'width=600,height=550');
+        if (w) w.document.write("<html><body style='text-align:center;font-family:sans-serif;padding-top:20%;'><h3>ラベル準備中...</h3></body></html>");
+        return w;
+    }
+    function closePrintWindow(w) { try { if (w && !w.closed) w.close(); } catch (e) {} }
     function saveInputs(changedInputs) {
-        __saveChain = __saveChain.then(() => __doSave(changedInputs)).catch(e => console.error(e));
+        const printWin = openPrintWindowEarly();
+        __saveChain = __saveChain.then(() => __doSave(changedInputs, printWin)).catch(e => { console.error(e); closePrintWindow(printWin); });
         return __saveChain;
     }
-    async function __doSave(changedInputs) {
+    async function __doSave(changedInputs, printWin) {
         changedInputs = changedInputs.filter(i => document.body.contains(i));
-        if (!changedInputs.length) return;
+        if (!changedInputs.length) { closePrintWindow(printWin); return; }
         const csrfToken = document.querySelector('meta[name="csrf-token"]').content;
         const okInputs = [], failNos = [];
 
@@ -1939,8 +1961,8 @@
 
         if (allLabelsToPrint.length > 0) {
             const html = generateCustomLabelHTML(allLabelsToPrint);
-            const timestamp = new Date().getTime();
-            const win = window.open('about:blank', `print_win_batch_${timestamp}`, 'width=800,height=600');
+            // [v9.9] 미리 열어 둔 창에 라벨을 채움 (창이 막혔거나 닫혔으면 그때 새로 열기)
+            const win = (printWin && !printWin.closed) ? printWin : window.open('about:blank', '_blank', 'width=600,height=550');
             if (win) {
                 win.document.open();
                 win.document.write(html);
@@ -1948,6 +1970,8 @@
             } else {
                 alert("印刷用ポップアップがブロックされました。アドレスバー右側からポップアップを許可してください。");
             }
+        } else {
+            closePrintWindow(printWin); // 저장 성공한 것이 없으면 인쇄 창 닫기
         }
 
         // [v9.0] 완료 알림창 대신 토스트, 저장된 행은 리스트에서 자동 제거 (실패한 행만 남김)
