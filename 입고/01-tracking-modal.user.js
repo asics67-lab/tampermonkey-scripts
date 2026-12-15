@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [입고] 트래킹넘버 모달 통합 (마스터패치본 + 회원명고정 + 하이픈표시 + JAN강조)
 // @namespace    https://github.com/asics67-lab/tampermonkey-scripts
-// @version      1.5.5
+// @version      1.5.6
 // @description  입고 처리 모달(trackingno) + 송장번호 검증(잘못된 바코드 입고 방지) 및 라벨 인쇄(locationlabel) 화면 통합본. 원본: A-1-13(베이스) + A-1-2(회원명 고정) + A-1-3(하이픈 표시) + A-1-12 중 입고 JAN강조 발췌
 // @author       물류팀
 // @match        https://platform.aispel.com/admin/store/trackingno*
@@ -74,6 +74,14 @@
  *    흑백 프린터용으로 속이 빈 테두리 글씨를 라벨 뒤에 비스듬히 깔고, 업체명을 작게 함께 표시.
  *    스캔 입고 라벨과 목록 Print(재출력) 라벨 모두 적용. QR 부분은 흰 바탕이라 인식에 영향 없음.
  *    업체 추가/삭제는 아래 END_USER_COMPANIES 목록만 고치면 됨.
+ *
+ *  v1.5.6 수정 사항 (2026-12-15)
+ *  - 목록 View(세부사항) 창에서 "Location변경"을 누르면 라벨이 안 나오던 문제 수정.
+ *    원인: 사이트는 로케이션 변경 후 원본 라벨 페이지(/admin/print/locationlabel/)를 새 창으로 여는데,
+ *          이 스크립트가 그 페이지를 열리자마자 무조건 닫아버림(입고 때 라벨 중복 출력 방지용 옛 처리).
+ *    해결: 입고 화면에서 사이트가 원본 라벨 창을 열려고 하면 가로채서, 바뀐 로케이션(NEW LOCATION 값)으로
+ *          목록 Print와 똑같은 55mm x 45mm 커스텀 라벨을 대신 인쇄함.
+ *          (출고번호 매칭·분리발송·商品代·END USER 처리도 목록 Print와 동일)
  *
  *  v1.5.5 수정 사항 (2026-11-16)
  *  - 엔드유저 업체(END_USER_COMPANIES)의 분리발송 건에 한해 라벨에 출고번호가 찍히도록 변경.
@@ -1034,7 +1042,11 @@
             const win = window.open('about:blank', '_blank', 'width=600,height=550');
             if (!win) { alert('팝업이 차단되었습니다. 브라우저 주소창 오른쪽에서 팝업을 허용해 주세요.'); return; }
             win.document.write("<html><body style='text-align:center;font-family:sans-serif;padding-top:20%;'><h3>라벨 재출력 준비 중...</h3></body></html>");
+            writeReprintLabel(win, info);
+        }, true);
 
+        // [v1.5.6] 목록 Print·View 로케이션 변경 공용: 행 정보(info)로 커스텀 라벨을 만들어 win에 출력
+        function writeReprintLabel(win, info) {
             const waitDb = shippingSyncPromise
                 ? Promise.race([shippingSyncPromise.catch(() => {}), new Promise(r => setTimeout(r, 3000))])
                 : Promise.resolve();
@@ -1063,7 +1075,64 @@
                 win.document.open(); win.document.write(html); win.document.close();
                 console.log('[라벨 재출력] 인쇄 창을 열었습니다:', info);
             });
+        }
+
+        /* [v1.5.6] View(세부사항) 창 "Location변경" 후 사이트가 여는 원본 라벨 창을 커스텀 라벨로 대체
+         * 사이트: change-trackingno-location 성공 → window.open(print_url) (원본 라벨 페이지)
+         * 원본 라벨 페이지는 이 스크립트가 바로 닫으므로 그동안 라벨이 안 나왔음.
+         * → 입고 화면에서 locationlabel 주소로 여는 창은 빈 창으로 열고, 바뀐 로케이션으로 커스텀 라벨을 출력. */
+        function findListRowByTracking(trackingNo) {
+            const cleanT = String(trackingNo || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+            if (!cleanT) return null;
+            const links = document.querySelectorAll('.show_tracking_page');
+            for (const a of links) {
+                if (a.closest('.modal')) continue;
+                if (String(a.innerText || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase() === cleanT) return a.closest('tr');
+            }
+            return null;
+        }
+        // View 창이 닫히며 입력칸이 비워질 수 있어, 버튼을 누르는 순간의 NEW LOCATION 값을 기억해 둠
+        let lastDetailNewLocation = '';
+        document.addEventListener('click', function(e) {
+            if (e.target.closest && e.target.closest('#change-location-btn')) {
+                const el = document.getElementById('new_location');
+                lastDetailNewLocation = String(el ? el.value : '').trim().toUpperCase();
+            }
         }, true);
+        const originalWindowOpen = window.open;
+        window.open = function(url, target, features) {
+            const u = String(url || '');
+            if (u.indexOf('/admin/print/locationlabel/') === -1) {
+                return originalWindowOpen.apply(window, arguments);
+            }
+            try {
+                const pathPart = u.split('?')[0].split('#')[0].replace(/\/+$/, '');
+                let trackingNo = decodeURIComponent(pathPart.substring(pathPart.lastIndexOf('/') + 1)).replace(/[^A-Za-z0-9]/g, '');
+                const newLoc = lastDetailNewLocation || String($('#new_location').val() || '').trim().toUpperCase();
+                lastDetailNewLocation = '';
+                const row = findListRowByTracking(trackingNo);
+                const base = row ? readRowForReprint(row) : { trackingNo, location: '', userNo: '', stockDate: getTodayDate() };
+                const info = {
+                    trackingNo: base.trackingNo || trackingNo,
+                    location: newLoc || base.location,
+                    userNo: base.userNo,
+                    stockDate: base.stockDate || getTodayDate()
+                };
+                if (!info.trackingNo || !info.location) {
+                    console.warn('[v1.5.6] 라벨 정보를 읽지 못해 원본 라벨 창을 엽니다:', u);
+                    return originalWindowOpen.apply(window, arguments);
+                }
+                const win = originalWindowOpen.call(window, 'about:blank', '_blank', 'width=600,height=550');
+                if (!win) { alert('팝업이 차단되었습니다. 브라우저 주소창 오른쪽에서 팝업을 허용해 주세요.'); return null; }
+                win.document.write("<html><body style='text-align:center;font-family:sans-serif;padding-top:20%;'><h3>로케이션 변경 라벨 준비 중...</h3></body></html>");
+                console.log('[v1.5.6] 로케이션 변경 라벨을 커스텀 라벨로 출력:', info);
+                writeReprintLabel(win, info);
+                return win;
+            } catch (err) {
+                console.error('[v1.5.6] 로케이션 변경 라벨 처리 오류, 원본 라벨 창으로 대체:', err);
+                return originalWindowOpen.apply(window, arguments);
+            }
+        };
 
         initJQueryBindings();
     })();
