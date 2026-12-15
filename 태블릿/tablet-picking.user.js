@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [피킹] 태블릿 피킹 (タブレットピッキング)
 // @namespace    https://github.com/asics67-lab/tampermonkey-scripts
-// @version      1.19.0
+// @version      1.20.0
 // @description  피킹리스트를 인쇄하지 않고 태블릿에서 바로 보면서 피킹. 출고건 선택 → 로케이션 순서로 합친 피킹 화면 → 탭/JAN 스캔으로 체크 → 완료 후 출고건별 仕分けリスト 인쇄.
 // @author       물류팀
 // @match        https://www.platform.co.jp/admin/shipping/packing*
@@ -166,6 +166,12 @@
  *  - 나누는 기준은 두 태블릿이 같은 데이터로 똑같이 계산 (로케이션 순서로 수량 절반). 쿠지 같은 세트는 한쪽에 몰아 줌
  *  - 상대 몫 상품을 스캔하면 「○번 담당 몫」이라고 알려 줌. 분류 리스트에 「👥 나눠 피킹 1/2」 표시 → 두 장 합쳐서 포장
  *  - 나눈 피킹의 [취소]는 「내 몫만 그만두기」(피킹 중 유지) / 「둘 다 그만두기」(피킹 중 풀기) 중 선택
+ *
+ *  v1.20.0 (2026-12-15) — 화면·인쇄물 일본어화
+ *  - 피킹 화면, 버튼, 안내창, 토스트, 분류 리스트(인쇄물)를 전부 일본어로 변경
+ *  - 시스템 데이터와 맞춰 보는 부분(세트 표기 인식, 시트 이름, 발주번호 헤더 등)은 한국어도 그대로 인식
+ *  - 「무검품 출하」「완충재 추가」 태그도 「無検品出荷」「緩衝材追加」로 표시
+ *  - 콘솔 로그와 주석은 한국어 그대로 (현장에서는 안 보임)
  * ============================================================
  */
 
@@ -182,7 +188,7 @@
     const esc = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     const normJan = (s) => String(s || '').replace(/[^0-9A-Za-z]/g, '').toUpperCase();
     const locCompare = (a, b) => {
-        const ua = a === '미지정', ub = b === '미지정';
+        const ua = a === '未指定', ub = b === '未指定';
         if (ua !== ub) return ua ? 1 : -1;
         return a.localeCompare(b, 'ja', { numeric: true, sensitivity: 'base' });
     };
@@ -200,7 +206,7 @@
     function loadScript(url) {
         return new Promise((resolve, reject) => {
             const s = document.createElement('script');
-            s.src = url; s.onload = resolve; s.onerror = () => reject(new Error('불러오기 실패: ' + url));
+            s.src = url; s.onload = resolve; s.onerror = () => reject(new Error('読み込み失敗: ' + url));
             document.head.appendChild(s);
         });
     }
@@ -316,13 +322,13 @@
     function extractLocEntries(it, totalQty) {
         // [v1.8.0] 회사 시스템의 로케이션별 수량 (location_breakdown). 수량이 비어 있으면(배송대행) 이름만 사용
         if (Array.isArray(it.location_breakdown) && it.location_breakdown.length) {
-            const lb = it.location_breakdown.map(r => ({ name: String(r.location || '미지정').trim() || '미지정', qty: r.quantity == null ? null : parseInt(r.quantity, 10) }));
+            const lb = it.location_breakdown.map(r => ({ name: String(r.location || '未指定').trim() || '未指定', qty: r.quantity == null ? null : parseInt(r.quantity, 10) }));
             if (lb.every(r => r.qty != null && !isNaN(r.qty))) return lb;
             if (lb.length === 1) return [{ name: lb[0].name, qty: totalQty }];
         }
         const subList = it.locations || it.location_details || it.stock_locations || it.locations_info;
         if (Array.isArray(subList) && subList.length > 0) {
-            return subList.map(s => ({ name: String(s.location || s.location_name || s.name || '미지정').trim(), qty: parseInt(s.qty || s.quantity || s.count || 1) }));
+            return subList.map(s => ({ name: String(s.location || s.location_name || s.name || '未指定').trim(), qty: parseInt(s.qty || s.quantity || s.count || 1) }));
         }
         const rawLoc = String(it.location_str || it.location || it.location_name || '').trim();
         if (/:\s*\d+\s*(개|個)/.test(rawLoc)) {
@@ -342,7 +348,7 @@
             });
         }
         if (parts.length === 1) return [{ name: parts[0], qty: totalQty }];
-        return [{ name: '미지정', qty: totalQty }];
+        return [{ name: '未指定', qty: totalQty }];
     }
 
     async function fetchOrder(task, csrf) {
@@ -394,8 +400,8 @@
 
         const reqSet = new Set();
         const p = json.packing || {};
-        if (parseInt(p.no_inspection) === 1) reqSet.add('무검품 출하');
-        if (parseInt(p.add_material) === 1) reqSet.add('완충재 추가');
+        if (parseInt(p.no_inspection) === 1) reqSet.add('無検品出荷');
+        if (parseInt(p.add_material) === 1) reqSet.add('緩衝材追加');
         ['put_sticker_str', 'remove_price_str', 'take_picture_str', 'seperate_str'].forEach(k => {
             const v = json[k];
             if (v && typeof v === 'string') v.split(/No\d+\s*[:：]\s*/i).forEach(x => {
@@ -436,15 +442,15 @@
                     if (!t) { rest.push(it); return; }   // Tracking이 없는 상품은 예외로 상품 줄로 보여 줌
                     if (!tm.has(t)) tm.set(t, { tracking: t, locs: [] });
                     const x = tm.get(t);
-                    it.locs.forEach(l => { const nm = l.name || '미지정'; if (!x.locs.some(y => y.name === nm)) x.locs.push({ name: nm, qty: 0 }); });
+                    it.locs.forEach(l => { const nm = l.name || '未指定'; if (!x.locs.some(y => y.name === nm)) x.locs.push({ name: nm, qty: 0 }); });
                 });
                 const trks = Array.from(tm.values());
-                trks.forEach(t => { if (!t.locs.length) t.locs.push({ name: '미지정', qty: 0 }); });
+                trks.forEach(t => { if (!t.locs.length) t.locs.push({ name: '未指定', qty: 0 }); });
                 trks.sort((a, b) => locCompare(a.locs[0].name, b.locs[0].name) || a.tracking.localeCompare(b.tracking));
                 trks.forEach((t, i) => {
                     // [v1.11.0] 박스 수 = 포장 데이터의 로케이션 개수 (입고 때 박스마다 로케이션이 하나씩 붙음)
                     //  로케이션이 없으면(미입고 등) 1로 두고 ＊ 표시
-                    const realLocs = t.locs.filter(x => x.name && x.name !== '미지정');
+                    const realLocs = t.locs.filter(x => x.name && x.name !== '未指定');
                     const boxes = Math.max(1, realLocs.length);
                     const locs = t.locs;
                     const ib = { boxes: realLocs.length };
@@ -465,7 +471,7 @@
             const map = new Map();
             o.items.forEach(it => {
                 const key = [it.tracking, it.jan, it.name, it.option].join('\u0001');
-                if (!map.has(key)) map.set(key, Object.assign({}, it, { locs: it.locs.map(l => ({ name: l.name || '미지정', qty: l.qty || 0 })) }));
+                if (!map.has(key)) map.set(key, Object.assign({}, it, { locs: it.locs.map(l => ({ name: l.name || '未指定', qty: l.qty || 0 })) }));
                 else { const x = map.get(key); x.qty += it.qty; x.sets = (x.sets || 0) + (it.sets || 0); mergeLocInto(x.locs, it.locs); }
             });
             let items = Array.from(map.values());
@@ -482,11 +488,11 @@
             // 로케이션 개수 합이 상품 수량과 다르면(데이터 이상) 마지막 로케이션에서 맞춤
             items.forEach(it => {
                 let locs = it.locs.filter(l => l.qty > 0);
-                if (!locs.length) locs = [{ name: (it.locs[0] && it.locs[0].name) || '미지정', qty: 0 }];
+                if (!locs.length) locs = [{ name: (it.locs[0] && it.locs[0].name) || '未指定', qty: 0 }];
                 const sum = locs.reduce((a, l) => a + l.qty, 0);
                 if (sum !== it.qty) locs[locs.length - 1].qty += (it.qty - sum);
                 it.locs = locs.filter(l => l.qty > 0);
-                if (!it.locs.length) it.locs = [{ name: '미지정', qty: it.qty }];
+                if (!it.locs.length) it.locs = [{ name: '未指定', qty: it.qty }];
             });
             const isMain = (it) => isKujiName(it.name) && /S\d+/i.test(it.jan);
             const firstLoc = (it) => it.locs[0].name;
@@ -561,7 +567,7 @@
         kujiSheet.loading = fetch(KUJI_SHEET_CSV_URL + '&_=' + Date.now(), { cache: 'no-store', signal: ctrl.signal })
             .then(res => { if (!res.ok) throw new Error('HTTP ' + res.status); return res.text(); })
             .then(text => {
-                if (/^\s*</.test(text)) throw new Error('시트 공유 설정 확인 필요');
+                if (/^\s*</.test(text)) throw new Error('シートの共有設定を確認してください');
                 const sets = {};
                 parseCsv(text).forEach(r => {
                     const jan = String(r[0] || '').replace(/\s/g, '').replace(/\.0+$/, '');
@@ -574,7 +580,7 @@
             })
             .catch(e => {
                 console.warn('[태블릿피킹] 세트 기준 시트 읽기 실패', e);
-                kujiSheet = { sets: kujiSheet.sets, error: (e && e.name === 'AbortError') ? '응답 없음' : String(e.message || e), at: Date.now(), loading: null };
+                kujiSheet = { sets: kujiSheet.sets, error: (e && e.name === 'AbortError') ? '応答なし' : String(e.message || e), at: Date.now(), loading: null };
             })
             .finally(() => { clearTimeout(timer); if (PK) render(); });
         return kujiSheet.loading;
@@ -619,7 +625,7 @@
                     if (!res.ok) throw new Error('HTTP ' + res.status);
                     const d = new DOMParser().parseFromString(await res.text(), 'text/html');
                     const table = d.querySelector('.content-wrapper table') || d.querySelector('table');
-                    if (!table) throw new Error('입고 목록 표 없음');
+                    if (!table) throw new Error('入庫一覧の表がありません');
                     const ths = Array.from(table.querySelectorAll('thead th')).map(t => (t.textContent || '').replace(/\s+/g, ''));
                     let iLoc = ths.findIndex(t => /^LOCATION/i.test(t)); if (iLoc < 0) iLoc = 2;
                     let iJan = ths.findIndex(t => /^JANCODE/i.test(t)); if (iJan < 0) iJan = 3;
@@ -665,7 +671,7 @@
         setPcsSheet.loading = fetch(SETPCS_CSV_URL + '&_=' + Date.now(), { cache: 'no-store', signal: ctrl.signal })
             .then(res => { if (!res.ok) throw new Error('HTTP ' + res.status); return res.text(); })
             .then(text => {
-                if (/^\s*</.test(text)) throw new Error('시트 공유 설정 확인 필요');
+                if (/^\s*</.test(text)) throw new Error('シートの共有設定を確認してください');
                 const rows = parseCsv(text);
                 // 탭이 없으면 구글이 첫 번째 탭을 대신 돌려줌 → 머리글로 확인
                 const sp = (rows.length && /낱개/.test(rows[0].join(',')))
@@ -676,7 +682,7 @@
             })
             .catch(e => {
                 console.warn('[태블릿피킹] 세트낱개수 시트 읽기 실패', e);
-                setPcsSheet = { map: setPcsSheet.map, marks: setPcsSheet.marks, error: (e && e.name === 'AbortError') ? '응답 없음' : String(e.message || e), at: Date.now(), loading: null };
+                setPcsSheet = { map: setPcsSheet.map, marks: setPcsSheet.marks, error: (e && e.name === 'AbortError') ? '応答なし' : String(e.message || e), at: Date.now(), loading: null };
             })
             .finally(() => { clearTimeout(timer); if (PK) render(); });
         return setPcsSheet.loading;
@@ -708,7 +714,7 @@
         return { pcs: pcs, half: false, unit: unit, sets: Math.floor(l.total / pcs), pieces: l.total, rem: l.total % pcs };
     }
     // 출고건 하나: 메인 잔코드가 없는 쿠지 묶음별 세트 계산
-    function gLabel(gr) { return gr === '' ? '메인 잔코드' : '-' + esc(gr); }
+    function gLabel(gr) { return gr === '' ? 'メインJAN' : '-' + esc(gr); }
     function kujiInfoFor(b, oi) {
         const sets = kujiSets();
         const ls = b.lines.filter(l => l.oi === oi && l.isKuji);
@@ -753,7 +759,7 @@
         btn.id = 'tm-tablet-pick-btn';
         btn.type = 'button';
         btn.className = 'btn btn-sm';
-        btn.textContent = '📱 태블릿 피킹';
+        btn.textContent = '📱 タブレットピッキング';
         btn.style.cssText = 'background:#0f766e !important;color:#fff !important;margin:0 8px;border:none;padding:6px 16px;font-weight:bold;border-radius:4px;';
         btn.onclick = onStartClick;
         if (origin) origin.parentNode.insertBefore(btn, origin.nextSibling); else area.appendChild(btn);
@@ -767,7 +773,7 @@
             f.type = 'button';
             f.className = 'btn btn-sm';
             const on = sel.value === '2';
-            f.textContent = on ? '👀 전체 보기' : '🆓 미피킹만';
+            f.textContent = on ? '👀 全件表示' : '🆓 未ピッキングのみ';
             f.style.cssText = 'background:#fff !important;color:#0f766e !important;border:2px solid #0f766e;padding:4px 12px;font-weight:bold;border-radius:4px;';
             f.onclick = () => { sel.value = on ? '' : '2'; form.submit(); };
             btn.parentNode.insertBefore(f, btn.nextSibling);
@@ -788,7 +794,7 @@
             document.body.appendChild(el);
         }
         const st = batchStats(b);
-        el.textContent = `📱 피킹 이어하기 (${st.picked}/${st.total})`;
+        el.textContent = `📱 ピッキング再開 (${st.picked}/${st.total})`;
     }
 
     function readSelectedTasks(boxes) {
@@ -799,7 +805,7 @@
                 id: box.getAttribute('data-id'),
                 outNum: tr ? (tr.querySelector('td:nth-child(4)')?.innerText.trim() || 'N/A') : 'N/A',
                 receiver: box.getAttribute('data-name') || '-',
-                type: box.getAttribute('data-type') || (tr && tr.innerText.includes('배송대행') ? 'delivery' : 'shop'),
+                type: box.getAttribute('data-type') || (tr && (tr.innerText.includes('배송대행') || tr.innerText.includes('配送代行')) ? 'delivery' : 'shop'),
                 isOcean: method.includes('OCEAN'),
                 idx: i
             };
@@ -808,20 +814,20 @@
 
     function onStartClick() {
         const boxes = Array.from(document.querySelectorAll('input.sub_checkbox:checked'));
-        if (boxes.length === 0) { toastMsg('출고건을 선택해 주세요', false); return; }
+        if (boxes.length === 0) { toastMsg('出庫依頼を選択してください', false); return; }
         const cur = loadBatch();
         const go = async () => {
-            const ov = overlayMsg('다른 사람의 피킹 상황 확인 중...');
+            const ov = overlayMsg('他の人のピッキング状況を確認中...');
             const taken = await findTakenIds(readSelectedTasks(boxes));
             ov.close();
             if (taken.size) {
                 const takenBoxes = boxes.filter(b => taken.has(b.getAttribute('data-id') + ':' + b.getAttribute('data-type')));
                 const names = takenBoxes.map(b => esc(b.closest('tr')?.querySelector('td:nth-child(4)')?.innerText.trim() || b.getAttribute('data-id'))).join(', ');
                 const rest = boxes.filter(b => !takenBoxes.includes(b));
-                modal(`다음 출고건은 이미 <b style="color:#dc2626">다른 사람이 피킹 중</b>입니다:<br><b>${names}</b>`, [
-                    ...(rest.length ? [{ label: `제외하고 시작 (${rest.length}건)`, color: '#0f766e', fn: () => checkIssueAndStart(rest) }] : []),
-                    ...(boxes.length === 1 ? [{ label: '👥 같이 피킹 (뒤쪽 담당)', color: '#7c3aed', fn: () => startJoin(boxes[0]) }] : []),
-                    { label: '취소', color: '#6b7280', fn: () => location.reload() }
+                modal(`次の出庫依頼はすでに<b style="color:#dc2626">他の人がピッキング中</b>です:<br><b>${names}</b>`, [
+                    ...(rest.length ? [{ label: `除外して開始 (${rest.length}件)`, color: '#0f766e', fn: () => checkIssueAndStart(rest) }] : []),
+                    ...(boxes.length === 1 ? [{ label: '👥 一緒にピッキング (後半担当)', color: '#7c3aed', fn: () => startJoin(boxes[0]) }] : []),
+                    { label: 'キャンセル', color: '#6b7280', fn: () => location.reload() }
                 ]);
                 return;
             }
@@ -833,33 +839,33 @@
                 return a && (a.classList.contains('text-warning') || a.classList.contains('text-danger'));
             });
             if (issue.length) {
-                modal(`주의 회원사 출고건이 <b style="color:#dc2626">${issue.length}건</b> 포함되어 있습니다.`, [
-                    { label: `제외하고 시작 (${boxes.length - issue.length}건)`, color: '#dc2626', fn: () => { const n = boxes.filter(b => !issue.includes(b)); if (n.length) startBatch(n); } },
-                    { label: `전체로 시작 (${boxes.length}건)`, color: '#2563eb', fn: () => startBatch(boxes) },
-                    { label: '취소', color: '#6b7280' }
+                modal(`注意会員の出庫依頼が<b style="color:#dc2626">${issue.length}件</b>含まれています。`, [
+                    { label: `除外して開始 (${boxes.length - issue.length}件)`, color: '#dc2626', fn: () => { const n = boxes.filter(b => !issue.includes(b)); if (n.length) startBatch(n); } },
+                    { label: `全件で開始 (${boxes.length}件)`, color: '#2563eb', fn: () => startBatch(boxes) },
+                    { label: 'キャンセル', color: '#6b7280' }
                 ]);
             } else startBatch(boxes);
         };
         if (cur) {
             const st = batchStats(cur);
-            modal(`진행 중이던 피킹이 있습니다 (${st.picked}/${st.total}).<br>버리고 새로 시작할까요?`, [
-                { label: '이어서 하기', color: '#0f766e', fn: () => resumeBatch(cur) },
-                { label: '버리고 새로 시작', color: '#dc2626', fn: async () => {
+            modal(`途中のピッキングがあります (${st.picked}/${st.total})。<br>破棄して新しく始めますか？`, [
+                { label: '続きから', color: '#0f766e', fn: () => resumeBatch(cur) },
+                { label: '破棄して新規開始', color: '#dc2626', fn: async () => {
                     // [v1.19.0] 이전 피킹의 「피킹 중」을 풀어야 다른 사람이 가져갈 수 있음
-                    const ov = overlayMsg('이전 피킹의 「피킹 중」 푸는 중...');
+                    const ov = overlayMsg('前回のピッキングの「ピッキング中」を解除中...');
                     const ok = await cancelSystemPicking(cur.orders);
                     ov.close();
                     if (!ok) {
-                        const v = await ask(`이전 피킹(출고 ${cur.orders.length}건)의 「피킹 중」을 풀지 못했습니다.<br><span style="font-size:14px;color:#475569">그대로 두면 아무도 안 하는데 계속 피킹 중으로 남습니다. 출고관리 화면의 「PICKING취소」로 풀어 주세요.</span>`, [
-                            { label: '그래도 새로 시작', color: '#dc2626', v: 'go' },
-                            { label: '취소', color: '#6b7280', v: 'stop' }
+                        const v = await ask(`前回のピッキング（出庫${cur.orders.length}件）の「ピッキング中」を解除できませんでした。<br><span style="font-size:14px;color:#475569">このままだと誰も作業していないのにピッキング中のまま残ります。出庫管理画面でピッキングを取り消してください。</span>`, [
+                            { label: 'それでも新規開始', color: '#dc2626', v: 'go' },
+                            { label: 'キャンセル', color: '#6b7280', v: 'stop' }
                         ]);
                         if (v !== 'go') return;
                     }
                     clearBatch(); injectResumeButton();
                     go();
                 } },
-                { label: '취소', color: '#6b7280' }
+                { label: 'キャンセル', color: '#6b7280' }
             ]);
         } else go();
     }
@@ -929,7 +935,7 @@
      *  두 태블릿이 같은 출고건 데이터로 똑같은 결과가 나오도록 계산 (서로 통신하지 않음)
      *  로케이션 순서로 줄을 세우고 수량 합이 절반이 될 때까지 = 1번(앞쪽), 나머지 = 2번(뒤쪽)
      *  쿠지는 같은 세트(같은 기본 JAN) 줄을 한쪽에 몰아 줌 */
-    const PART_NAME = { 1: '1번 · 앞쪽', 2: '2번 · 뒤쪽' };
+    const PART_NAME = { 1: '1番 · 前半', 2: '2番 · 後半' };
     function splitPartOf(lines) {
         const groups = new Map();
         lines.forEach(l => {
@@ -957,30 +963,30 @@
         batch.lines = mine;
         batch.split = { part: part };
         const o = batch.orders[0];
-        o.requests = [`👥 나눠 피킹 ${part}/2 (${part === 1 ? '앞쪽' : '뒤쪽'}) · 다른 태블릿 몫과 합쳐서 포장`].concat((o.requests || []).filter(x => !/^👥 나눠 피킹/.test(x)));
+        o.requests = [`👥 分担ピッキング ${part}/2 (${part === 1 ? '前半' : '後半'}) · もう1台の分と合わせて梱包`].concat((o.requests || []).filter(x => !/^👥 (나눠 피킹|分担ピッキング)/.test(x)));
         Object.keys(batch.picked).forEach(k => { if (!mine.some(l => l.key === k)) delete batch.picked[k]; });
         return true;
     }
     function onSplitClick() {
         const b = PK.batch;
         if (b.split) {
-            modal(`이 피킹은 둘이 나눈 것 중 <b>${PART_NAME[b.split.part]}</b> 담당입니다.<br><span style="font-size:14px;color:#475569">상대 태블릿 몫은 이 화면에 나오지 않습니다.</span>`, [{ label: 'OK', color: '#6b7280' }]);
+            modal(`このピッキングは2人で分けたうちの<b>${PART_NAME[b.split.part]}</b>担当です。<br><span style="font-size:14px;color:#475569">相手のタブレットの分はこの画面に表示されません。</span>`, [{ label: 'OK', color: '#6b7280' }]);
             return;
         }
-        if (b.orders.length !== 1) { modal('둘이 나누기는 출고건 <b>1건</b>으로 시작한 피킹에서만 쓸 수 있습니다.', [{ label: 'OK', color: '#6b7280' }]); return; }
+        if (b.orders.length !== 1) { modal('2人で分担は出庫依頼<b>1件</b>で始めたピッキングでのみ使えます。', [{ label: 'OK', color: '#6b7280' }]); return; }
         const pm = splitPartOf(b.lines);
         const p1 = b.lines.filter(l => pm.get(l.key) === 1), p2 = b.lines.filter(l => pm.get(l.key) === 2);
-        if (!p1.length || !p2.length) { modal('상품 줄이 하나뿐이라 나눌 수 없습니다.', [{ label: 'OK', color: '#6b7280' }]); return; }
+        if (!p1.length || !p2.length) { modal('商品が1行だけなので分けられません。', [{ label: 'OK', color: '#6b7280' }]); return; }
         const done2 = p2.filter(l => (b.picked[l.key] || 0) > 0);
         if (done2.length) {
-            modal(`뒤쪽(2번 몫) 줄을 이미 집었습니다.<br><b>${done2.slice(0, 6).map(l => 'No.' + esc(l.no) + ' ' + esc(l.loc)).join(', ')}${done2.length > 6 ? ' …' : ''}</b><br><span style="font-size:14px;color:#475569">그대로 나누면 2번이 같은 상품을 또 집습니다. 이 줄들의 체크를 빼고 상품을 제자리에 둔 뒤 다시 눌러 주세요.</span>`, [{ label: 'OK', color: '#6b7280' }]);
+            modal(`後半（2番の分）の行をすでにピッキングしています。<br><b>${done2.slice(0, 6).map(l => 'No.' + esc(l.no) + ' ' + esc(l.loc)).join(', ')}${done2.length > 6 ? ' …' : ''}</b><br><span style="font-size:14px;color:#475569">このまま分けると2番が同じ商品をもう一度取ります。これらの行のチェックを外し、商品を元の場所に戻してからもう一度押してください。</span>`, [{ label: 'OK', color: '#6b7280' }]);
             return;
         }
         const sum = (arr) => arr.reduce((a, l) => a + l.total, 0);
         const lastLoc = p1.map(l => l.loc).sort(locCompare).pop();
-        modal(`이 출고건을 둘이 나눌까요?<br><br>이 태블릿: <b>앞쪽 ${p1.length}줄 · ${sum(p1)}개</b> (로케이션 ~${esc(lastLoc)})<br>다른 태블릿: <b>뒤쪽 ${p2.length}줄 · ${sum(p2)}개</b><br><br><span style="font-size:14px;color:#475569">다른 태블릿에서 같은 출고건을 선택하고 [📱 태블릿 피킹] → [👥 같이 피킹 (뒤쪽 담당)]을 누르게 해 주세요.</span>`, [
-            { label: '👥 나누기', color: '#7c3aed', fn: () => { applySplit(b, 1); saveBatch(b); PK.oi = 0; updateSplitUI(); render(); toastMsg('앞쪽 절반만 남겼습니다', true); } },
-            { label: '취소', color: '#6b7280' }
+        modal(`この出庫依頼を2人で分けますか？<br><br>このタブレット: <b>前半 ${p1.length}行 · ${sum(p1)}個</b> (ロケーション ~${esc(lastLoc)})<br>もう1台: <b>後半 ${p2.length}行 · ${sum(p2)}個</b><br><br><span style="font-size:14px;color:#475569">もう1台で同じ出庫依頼を選び、[📱 タブレットピッキング] → [👥 一緒にピッキング (後半担当)] を押してもらってください。</span>`, [
+            { label: '👥 分ける', color: '#7c3aed', fn: () => { applySplit(b, 1); saveBatch(b); PK.oi = 0; updateSplitUI(); render(); toastMsg('前半だけ残しました', true); } },
+            { label: 'キャンセル', color: '#6b7280' }
         ]);
     }
     function updateSplitUI() {
@@ -990,57 +996,57 @@
         const ttl = PK.root.querySelector('.hd .ttl');
         if (btn) {
             btn.style.display = (b.orders.length === 1 || b.split) ? '' : 'none';
-            btn.textContent = b.split ? `👥 ${PART_NAME[b.split.part]}` : '👥 둘이 나누기';
+            btn.textContent = b.split ? `👥 ${PART_NAME[b.split.part]}` : '👥 2人で分担';
         }
-        if (ttl) ttl.textContent = b.split ? `📱 피킹 (${b.split.part}/2)` : '📱 피킹';
+        if (ttl) ttl.textContent = b.split ? `📱 ピッキング (${b.split.part}/2)` : '📱 ピッキング';
     }
     // 2번 태블릿: 다른 사람이 피킹 중인 출고건 1건의 뒤쪽 절반으로 시작 (「피킹 중」은 이미 걸려 있으므로 건드리지 않음)
     async function startJoin(box) {
         const t = readSelectedTasks([box])[0];
         const csrf = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
-        const ov = overlayMsg('데이터 불러오는 중...');
+        const ov = overlayMsg('データ読み込み中...');
         let d = null;
         try { d = await fetchOrder(t, csrf); } catch (e) { console.error('[태블릿피킹] 출고건 읽기 실패', t, e); }
         ov.close();
-        if (!d || !d.items.length) { modal('상품 데이터를 불러오지 못했습니다. 화면을 새로고침한 뒤 다시 시도해 주세요.', [{ label: 'OK', color: '#6b7280' }]); return; }
+        if (!d || !d.items.length) { modal('商品データを読み込めませんでした。画面を再読み込みしてからもう一度お試しください。', [{ label: 'OK', color: '#6b7280' }]); return; }
         const order = { id: t.id, outNum: t.outNum, receiver: t.receiver, isOcean: t.isOcean, type: t.type, items: d.items, requests: d.requests, requirementMsg: d.requirementMsg };
         const batch = { id: 'B' + Date.now(), createdAt: new Date().toISOString(), orders: [order], lines: buildLines([order]), picked: {}, failed: [] };
-        if (!applySplit(batch, 2)) { modal('이 출고건은 상품 줄이 하나뿐이라 나눌 수 없습니다.', [{ label: 'OK', color: '#6b7280' }]); return; }
+        if (!applySplit(batch, 2)) { modal('この出庫依頼は商品が1行だけなので分けられません。', [{ label: 'OK', color: '#6b7280' }]); return; }
         saveBatch(batch);
         openPicker(batch);
-        modal(`<b>뒤쪽 절반</b>만 보입니다.<br><span style="font-size:15px;color:#dc2626">1번 태블릿에서도 [👥 둘이 나누기]를 눌렀는지 꼭 확인해 주세요.</span><br><span style="font-size:13px;color:#475569">안 누르면 1번 화면에는 전체가 그대로 나와서 같은 상품을 둘이 집게 됩니다.</span>`, [{ label: '확인했습니다', color: '#7c3aed' }]);
+        modal(`<b>後半</b>だけ表示しています。<br><span style="font-size:15px;color:#dc2626">1番のタブレットでも [👥 2人で分担] を押したか必ず確認してください。</span><br><span style="font-size:13px;color:#475569">押していないと1番の画面に全部表示されたままになり、同じ商品を2人で取ってしまいます。</span>`, [{ label: '確認しました', color: '#7c3aed' }]);
     }
 
     async function startBatch(boxes) {
         let tasks = readSelectedTasks(boxes);
         const notes = [];
         // [v1.19.0] ① 시작 직전에 한 번 더 확인 (앞 확인과 이 사이에 다른 태블릿이 가져갔을 수 있음)
-        const ov0 = overlayMsg('다른 태블릿과 겹치는지 다시 확인 중...');
+        const ov0 = overlayMsg('他のタブレットと重なっていないか再確認中...');
         const taken = await findTakenIds(tasks);
         ov0.close();
         if (taken.size) {
             const gone = tasks.filter(t => taken.has(taskKey(t)));
             tasks = tasks.filter(t => !taken.has(taskKey(t)));
             if (!tasks.length) {
-                modal(`방금 다른 사람이 선택한 출고건을 모두 가져갔습니다.<br><b>${gone.map(t => esc(t.outNum)).join(', ')}</b>`, [{ label: '새로고침', color: '#0f766e', fn: () => location.reload() }]);
+                modal(`選んだ出庫依頼はたった今すべて他の人が開始しました。<br><b>${gone.map(t => esc(t.outNum)).join(', ')}</b>`, [{ label: '再読み込み', color: '#0f766e', fn: () => location.reload() }]);
                 return;
             }
-            notes.push(`방금 다른 사람이 가져가서 뺀 출고건: <b>${gone.map(t => esc(t.outNum)).join(', ')}</b>`);
+            notes.push(`他の人が先に開始したため外した出庫依頼: <b>${gone.map(t => esc(t.outNum)).join(', ')}</b>`);
         }
         // [v1.19.0] ② 「피킹 중」으로 변경. 실패하면 시작하지 않음 (다른 태블릿에 그대로 보여서 중복됨)
         for (;;) {
-            const ovMark = overlayMsg('피킹 중으로 변경 중...');
+            const ovMark = overlayMsg('ピッキング中に変更中...');
             const ok = await markSystemPicking(tasks);
             ovMark.close();
             if (ok) break;
-            const v = await ask('시스템을 「피킹 중」으로 바꾸지 못했습니다.<br><span style="font-size:14px;color:#475569">이대로 시작하면 다른 태블릿에도 같은 출고건이 보여서 중복으로 피킹할 수 있습니다.</span>', [
-                { label: '다시 시도', color: '#0f766e', v: 'retry' },
-                { label: '취소', color: '#6b7280', v: 'stop' }
+            const v = await ask('システムを「ピッキング中」に変更できませんでした。<br><span style="font-size:14px;color:#475569">このまま始めると他のタブレットにも同じ出庫依頼が表示され、重複してピッキングするおそれがあります。</span>', [
+                { label: '再試行', color: '#0f766e', v: 'retry' },
+                { label: 'キャンセル', color: '#6b7280', v: 'stop' }
             ]);
             if (v !== 'retry') return;
         }
         // [v1.19.0] ③ 서버에서 실제로 「피킹 중」이 됐는지 확인. 안 된 건은 한 번 더, 그래도 안 되면 뺌
-        const ovChk = overlayMsg('「피킹 중」 반영 확인 중...');
+        const ovChk = overlayMsg('「ピッキング中」の反映を確認中...');
         let st = await fetchPickingState(tasks);
         let notMarked = st ? tasks.filter(t => st.get(taskKey(t)) === 'free') : [];
         if (notMarked.length) {
@@ -1051,12 +1057,12 @@
         ovChk.close();
         if (notMarked.length) {
             tasks = tasks.filter(t => !notMarked.includes(t));
-            notes.push(`「피킹 중」으로 바뀌지 않아 뺀 출고건: <b>${notMarked.map(t => esc(t.outNum)).join(', ')}</b><br><span style="font-size:13px;color:#475569">(다른 사람과 겹칠 수 있어 이번 피킹에서 제외했습니다)</span>`);
-            if (!tasks.length) { modal(notes.join('<br><br>'), [{ label: '새로고침', color: '#6b7280', fn: () => location.reload() }]); return; }
+            notes.push(`「ピッキング中」に変わらなかったため外した出庫依頼: <b>${notMarked.map(t => esc(t.outNum)).join(', ')}</b><br><span style="font-size:13px;color:#475569">（他の人と重なるおそれがあるため今回のピッキングから外しました）</span>`);
+            if (!tasks.length) { modal(notes.join('<br><br>'), [{ label: '再読み込み', color: '#6b7280', fn: () => location.reload() }]); return; }
         }
-        if (!st) notes.push('<span style="font-size:14px">서버 목록을 다시 읽지 못해 「피킹 중」 반영은 확인하지 못했습니다.</span>');
+        if (!st) notes.push('<span style="font-size:14px">サーバーの一覧を再取得できず、「ピッキング中」の反映は確認できませんでした。</span>');
         const csrf = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
-        const ov = overlayMsg(`데이터 불러오는 중... (0 / ${tasks.length})`);
+        const ov = overlayMsg(`データ読み込み中... (0 / ${tasks.length})`);
         let done = 0;
         const failed = [];
         const failedTasks = [];
@@ -1070,7 +1076,7 @@
                 failedTasks.push(t);
                 return null;
             } finally {
-                done++; ov.set(`데이터 불러오는 중... (${done} / ${tasks.length})`);
+                done++; ov.set(`データ読み込み中... (${done} / ${tasks.length})`);
             }
         });
         ov.close();
@@ -1078,7 +1084,7 @@
         orders.forEach((o, i) => { if (o && !o.items.length) failedTasks.push(tasks[i]); });
         const released = failedTasks.length ? await cancelSystemPicking(failedTasks) : true;
         const okOrders = orders.filter(o => o && o.items.length);
-        if (!okOrders.length) { modal(`상품 데이터를 불러오지 못했습니다. 화면을 새로고침한 뒤 다시 시도해 주세요.${released ? '' : '<br><span style="font-size:14px;color:#dc2626">「피킹 중」을 풀지 못했습니다. 출고관리 화면의 「PICKING취소」로 풀어 주세요.</span>'}`, [{ label: 'OK', color: '#6b7280' }]); return; }
+        if (!okOrders.length) { modal(`商品データを読み込めませんでした。画面を再読み込みしてからもう一度お試しください。${released ? '' : '<br><span style="font-size:14px;color:#dc2626">「ピッキング中」を解除できませんでした。出庫管理画面でピッキングを取り消してください。</span>'}`, [{ label: 'OK', color: '#6b7280' }]); return; }
         const batch = {
             id: 'B' + Date.now(),
             createdAt: new Date().toISOString(),
@@ -1089,7 +1095,7 @@
         };
         saveBatch(batch);
         openPicker(batch);
-        if (failedTasks.length) notes.push(`불러오지 못해 목록에 넣지 않은 출고건: <b>${failedTasks.map(t => esc(t.outNum)).join(', ')}</b><br><span style="font-size:13px;color:${released ? '#475569' : '#dc2626'}">${released ? '「피킹 중」은 풀어 두었습니다.' : '「피킹 중」을 풀지 못했습니다. 출고관리 화면의 「PICKING취소」로 풀어 주세요.'}</span>`);
+        if (failedTasks.length) notes.push(`読み込めずリストに入れなかった出庫依頼: <b>${failedTasks.map(t => esc(t.outNum)).join(', ')}</b><br><span style="font-size:13px;color:${released ? '#475569' : '#dc2626'}">${released ? '「ピッキング中」は解除しておきました。' : '「ピッキング中」を解除できませんでした。出庫管理画面でピッキングを取り消してください。'}</span>`);
         if (notes.length) modal(notes.join('<br><br>'), [{ label: 'OK', color: '#6b7280' }]);
     }
 
@@ -1097,14 +1103,14 @@
     async function resumeBatch(b) {
         if (!b) { injectResumeButton(); return; }
         if (!isPackingList()) { openPicker(b); return; }
-        const ov = overlayMsg('출고건 상태 확인 중...');
+        const ov = overlayMsg('出庫依頼の状態を確認中...');
         const st = await fetchPickingState(b.orders.filter(o => o.id));
         ov.close();
         const freed = st ? b.orders.filter(o => o.id && st.get(taskKey(o)) === 'free') : [];
         if (!freed.length) { openPicker(b); return; }
-        const v = await ask(`다음 출고건은 시스템에서 「피킹 중」이 <b style="color:#dc2626">풀려 있습니다</b>.<br><b>${freed.map(o => esc(o.outNum)).join(', ')}</b><br><span style="font-size:14px;color:#475569">누가 PICKING취소를 했거나 다른 사람이 가져갔을 수 있습니다. 확인 후 계속해 주세요.</span>`, [
-            { label: '다시 「피킹 중」으로 잡고 계속', color: '#0f766e', v: 'mark' },
-            { label: '그대로 계속', color: '#6b7280', v: 'go' }
+        const v = await ask(`次の出庫依頼はシステム上で「ピッキング中」が<b style="color:#dc2626">解除されています</b>。<br><b>${freed.map(o => esc(o.outNum)).join(', ')}</b><br><span style="font-size:14px;color:#475569">誰かがピッキングを取り消したか、他の人が開始した可能性があります。確認してから続けてください。</span>`, [
+            { label: 'もう一度「ピッキング中」にして続ける', color: '#0f766e', v: 'mark' },
+            { label: 'そのまま続ける', color: '#6b7280', v: 'go' }
         ]);
         if (v === 'mark') await markSystemPicking(freed.map(o => ({ id: o.id, type: o.type })));
         openPicker(b);
@@ -1117,7 +1123,7 @@
         if (PK && PK.batch) {
             if (!nb || nb.id !== PK.batch.id) {
                 closePicker(true);
-                modal('다른 창에서 이 피킹이 끝났거나 바뀌었습니다.<br>창은 하나만 써 주세요.', [{ label: 'OK', color: '#6b7280', fn: () => injectResumeButton() }]);
+                modal('別のウィンドウでこのピッキングが終了または変更されました。<br>ウィンドウは1つだけ使ってください。', [{ label: 'OK', color: '#6b7280', fn: () => injectResumeButton() }]);
                 return;
             }
             PK.batch.picked = nb.picked;
@@ -1362,22 +1368,22 @@
         root.id = 'tmtp';
         root.innerHTML = `
             <div class="hd">
-                <div class="ttl">📱 피킹</div>
+                <div class="ttl">📱 ピッキング</div>
                 <div class="prog"><div class="ptxt"></div><div class="bar"><i></i></div></div>
-                <button class="hb" data-act="all" style="background:#1d4ed8">📋 전체 목록</button>
-                <button class="hb" data-act="split" style="background:#7c3aed">👥 둘이 나누기</button>
-                <button class="hb" data-act="cam">📷 카메라</button>
-                <button class="hb" data-act="pause">⏸ 중단</button>
-                <button class="hb" data-act="cancel" style="background:#7f1d1d">✖ 취소</button>
-                <button class="hb done" data-act="finish">✅ 완료</button>
+                <button class="hb" data-act="all" style="background:#1d4ed8">📋 全体リスト</button>
+                <button class="hb" data-act="split" style="background:#7c3aed">👥 2人で分担</button>
+                <button class="hb" data-act="cam">📷 カメラ</button>
+                <button class="hb" data-act="pause">⏸ 中断</button>
+                <button class="hb" data-act="cancel" style="background:#7f1d1d">✖ キャンセル</button>
+                <button class="hb done" data-act="finish">✅ 完了</button>
             </div>
             <div class="tabs"></div>
             <div class="sub">
-                <input type="text" inputmode="numeric" placeholder="JAN · Tracking 스캔 / 직접 입력 → Enter" autocomplete="off">
-                <button class="zb" data-zoom="-1" title="글자 작게">A−</button>
-                <button class="zb" data-zoom="1" title="글자 크게">A＋</button>
-                <button class="sb on" data-flt="todo">미완료</button>
-                <button class="sb" data-flt="all">전체</button>
+                <input type="text" inputmode="numeric" placeholder="JAN · Tracking スキャン / 手入力 → Enter" autocomplete="off">
+                <button class="zb" data-zoom="-1" title="文字を小さく">A−</button>
+                <button class="zb" data-zoom="1" title="文字を大きく">A＋</button>
+                <button class="sb on" data-flt="todo">未完了</button>
+                <button class="sb" data-flt="all">全体</button>
             </div>
             <div class="list"></div>`;
         document.body.appendChild(root);
@@ -1415,7 +1421,7 @@
             const kr = e.target.closest('[data-kreg]');
             if (kr) { registerKujiLocal(kr.dataset.kreg, kr.dataset.grades || ''); return; }
             if (e.target.closest('[data-ksheet]')) { window.open(KUJI_SHEET_EDIT_URL, '_blank'); return; }
-            if (e.target.closest('[data-kreload]')) { refreshKujiSheet(true); refreshSetPcs(true); toastMsg('세트 기준 시트를 다시 읽는 중...', true); return; }
+            if (e.target.closest('[data-kreload]')) { refreshKujiSheet(true); refreshSetPcs(true); toastMsg('セット基準シートを再読み込み中...', true); return; }
             const mb = e.target.closest('.mb');
             const card = e.target.closest('.card');
             if (!card) return;
@@ -1460,7 +1466,7 @@
         z = Math.round(Math.min(1.6, Math.max(0.7, z)) * 10) / 10;
         if (PK) { PK.zoom = z; PK.root.style.setProperty('--z', String(z)); }
         try { localStorage.setItem(ZOOM_KEY, String(z)); } catch (e) {}
-        if (PK && !silent) toastMsg('글자 크기 ' + Math.round(z * 100) + '%', true);
+        if (PK && !silent) toastMsg('文字サイズ ' + Math.round(z * 100) + '%', true);
     }
     function closePicker(silent) {
         const r = document.getElementById('tmtp');
@@ -1474,7 +1480,7 @@
 
     // [v1.7.0] 배송대행은 Tracking(상자) 단위, 그 외는 상품 개수
     const isDelivery = (o) => String((o && o.type) || '').includes('delivery');
-    const unitOf = (o) => isDelivery(o) ? '박스' : '개';
+    const unitOf = (o) => isDelivery(o) ? '箱' : '個';
     function orderStats(b, oi) {
         let t = 0, p = 0;
         b.lines.forEach(l => { if (l.oi !== oi) return; t += l.total; p += Math.min(b.picked[l.key] || 0, l.total); });
@@ -1494,16 +1500,16 @@
     }
     function registerKujiLocal(base, gradesCsv) {
         const grades = String(gradesCsv || '').split(',').filter(Boolean).map(g => '-' + g).join(', ');
-        let grade = prompt('[' + base + '] 기준이 되는 등급을 입력해 주세요\n(목록에 있는 등급: ' + grades + ')', '1');
+        let grade = prompt('[' + base + '] 基準になる等級を入力してください\n(リストにある等級: ' + grades + ')', '1');
         if (!grade) return;
         grade = grade.replace(/-/g, '').trim();
-        const per = parseInt(prompt('-' + grade + ' 등급은 1세트에 몇 개입니까?', '2'), 10);
+        const per = parseInt(prompt('-' + grade + ' 等級は1セットに何個ですか？', '2'), 10);
         if (!per || per < 1) return;
         try {
             const local = JSON.parse(localStorage.getItem(KUJI_LOCAL_KEY) || '{}') || {};
             local[base] = { grade: grade, perSet: per };
             localStorage.setItem(KUJI_LOCAL_KEY, JSON.stringify(local));
-        } catch (e) { toastMsg('저장 실패', false); return; }
+        } catch (e) { toastMsg('保存失敗', false); return; }
         render();
     }
 
@@ -1511,12 +1517,12 @@
         return Object.keys(map).map(base => {
             const k = map[base];
             let cls = 'kb warn', body = '';
-            if (k.status === 'ok') { cls = 'kb'; body = `<span class="big">${k.sets}세트</span><span style="font-size:13px;font-weight:600;color:#444">(${gLabel(k.conf.grade)} 기준 ${k.conf.perSet}개 = 1세트)</span>`; }
-            else if (k.status === 'odd') body = `<span class="big">${fmtSets(k.sets)}세트 ⚠ 수량 확인</span><span style="font-size:13px;font-weight:600;color:#444">(${gLabel(k.conf.grade)} 지금 ${k.refQty}개 / 1세트 ${k.conf.perSet}개)</span>`;
-            else if (k.status === 'noref') body = `<span>기준 등급 ${gLabel(k.conf.grade)} 이(가) 목록에 없습니다 → 세트수를 확인해 주세요</span>`;
-            else body = `<span>세트 기준 미등록</span><button data-ksheet="1" style="background:#e69500">📋 시트에 등록</button><button data-kreload="1" style="background:#0f766e">🔄 다시 읽기</button><button data-kreg="${esc(base)}" data-grades="${esc(k.grades.join(','))}">이 태블릿에 임시 등록</button>`;
+            if (k.status === 'ok') { cls = 'kb'; body = `<span class="big">${k.sets}セット</span><span style="font-size:13px;font-weight:600;color:#444">(${gLabel(k.conf.grade)} 基準 ${k.conf.perSet}個 = 1セット)</span>`; }
+            else if (k.status === 'odd') body = `<span class="big">${fmtSets(k.sets)}セット ⚠ 数量確認</span><span style="font-size:13px;font-weight:600;color:#444">(${gLabel(k.conf.grade)} 現在 ${k.refQty}個 / 1セット ${k.conf.perSet}個)</span>`;
+            else if (k.status === 'noref') body = `<span>基準等級 ${gLabel(k.conf.grade)} がリストにありません → セット数を確認してください</span>`;
+            else body = `<span>セット基準 未登録</span><button data-ksheet="1" style="background:#e69500">📋 シートに登録</button><button data-kreload="1" style="background:#0f766e">🔄 再読み込み</button><button data-kreg="${esc(base)}" data-grades="${esc(k.grades.join(','))}">このタブレットに仮登録</button>`;
             return `<div class="${cls}"><span>🎯 ${esc(k.name)} (${esc(base)}) :</span>${body}</div>`;
-        }).join('') + (Object.keys(map).length && kujiSheet.error ? `<div class="kb warn" style="font-size:13px">⚠ 세트 기준 시트를 읽지 못했습니다 (${esc(kujiSheet.error)}) — 스크립트에 넣어 둔 기준·임시 등록만 사용 중</div>` : '');
+        }).join('') + (Object.keys(map).length && kujiSheet.error ? `<div class="kb warn" style="font-size:13px">⚠ セット基準シートを読み込めませんでした (${esc(kujiSheet.error)}) — スクリプト内の基準と仮登録のみ使用中</div>` : '');
     }
 
     function render(flashKey, flashCls) {
@@ -1524,7 +1530,7 @@
         const b = PK.batch;
         const st = batchStats(b);
         const pct = st.total ? Math.round(st.picked / st.total * 100) : 0;
-        PK.root.querySelector('.ptxt').innerHTML = `<b>${st.picked}</b> / ${st.total}　(출고 ${b.orders.filter((o, i) => orderStats(b, i).done).length} / ${b.orders.length}건 완료)`;
+        PK.root.querySelector('.ptxt').innerHTML = `<b>${st.picked}</b> / ${st.total}　(出庫 ${b.orders.filter((o, i) => orderStats(b, i).done).length} / ${b.orders.length}件 完了)`;
         PK.root.querySelector('.bar i').style.width = pct + '%';
         PK.root.querySelectorAll('[data-flt]').forEach(x => x.classList.toggle('on', x.dataset.flt === PK.filter));
 
@@ -1545,16 +1551,16 @@
         const kmap = kujiInfoFor(b, oi);
 
         // 출고건 정보 (포장 화면 머리 부분처럼)
-        const tags = (o.requests || []).map(x => `<span class="tag${/무검품/.test(x) ? ' red' : ''}">${esc(x)}</span>`).join('') +
-            (o.isOcean ? '<span class="tag blue">해운(OCEAN)</span>' : '');
+        const tags = (o.requests || []).map(x => `<span class="tag${/무검품|無検品/.test(x) ? ' red' : ''}">${esc(x)}</span>`).join('') +
+            (o.isOcean ? '<span class="tag blue">海運(OCEAN)</span>' : '');
         let html = `<div class="obox${o.isOcean ? ' ocean' : ''}">
-            <div class="r1"><span class="on">${esc(o.outNum)}</span><span class="rv">${esc(o.receiver)}</span>${isDelivery(o) ? `<span class="op trkc">📦 박스 <b>${os.t}</b>개<small>Tracking ${b.lines.filter(x => x.oi === oi && x.isTrk).length}개 · ${os.done ? '✅ ' : ''}체크 ${os.p} / ${os.t}</small></span>` : `<span class="op">${os.done ? '✅ ' : ''}${os.p} / ${os.t} ${unitOf(o)}</span>`}</div>
+            <div class="r1"><span class="on">${esc(o.outNum)}</span><span class="rv">${esc(o.receiver)}</span>${isDelivery(o) ? `<span class="op trkc">📦 箱 <b>${os.t}</b>個<small>Tracking ${b.lines.filter(x => x.oi === oi && x.isTrk).length}件 · ${os.done ? '✅ ' : ''}チェック ${os.p} / ${os.t}</small></span>` : `<span class="op">${os.done ? '✅ ' : ''}${os.p} / ${os.t} ${unitOf(o)}</span>`}</div>
             ${tags ? `<div>${tags}</div>` : ''}
             ${o.requirementMsg ? `<div class="memo">${esc(o.requirementMsg)}</div>` : ''}
             ${kujiBannerHtml(kmap)}
         </div>`;
 
-        if (b.lines.some(l => l.oi === oi && l.isTrk && !l.boxKnown)) html += '<div class="kb warn" style="font-size:13px;margin:0 0 10px">＊ 로케이션이 없는 Tracking이 있습니다 (미입고?). 실물을 확인해 주세요.</div>';
+        if (b.lines.some(l => l.oi === oi && l.isTrk && !l.boxKnown)) html += '<div class="kb warn" style="font-size:13px;margin:0 0 10px">＊ ロケーションのないTrackingがあります（未入庫？）。現物を確認してください。</div>';
         let shown = 0;
         b.lines.forEach(l => {
             if (l.oi !== oi) return;
@@ -1574,11 +1580,11 @@
                         <div class="tkl">Tracking</div>
                         <div class="tkn">${janHtml}</div>
                     </div></div>
-                    <div class="qty"><div class="q">${l.total}</div><div class="st">박스${l.boxKnown ? '' : ' ＊'}</div></div>
+                    <div class="qty"><div class="q">${l.total}</div><div class="st">箱${l.boxKnown ? '' : ' ＊'}</div></div>
                     <div class="lcs">${l.locs.map(x => esc(x.name)).join('<br>')}</div>
                     <div class="cnt">
                         <div class="num">${full ? '✓ ' : ''}${p}<small> / ${l.total}</small></div>
-                        <div class="btns"><button class="mb" data-d="minus">−1</button><button class="mb all" data-d="all">${l.total > 1 ? '전부' : '체크'}</button></div>
+                        <div class="btns"><button class="mb" data-d="minus">−1</button><button class="mb all" data-d="all">${l.total > 1 ? '全部' : 'チェック'}</button></div>
                     </div>
                 </div>`;
                 return;
@@ -1598,20 +1604,20 @@
             if (sp) {
                 // [v1.15.0] 입고 때 등록한 1세트 낱개수
                 // [v1.16.0] 낱개 입고 = 파랑 "수량=낱개", 세트 입고 = 보라 "수량=세트", 확인 필요 = 주황
-                if (sp.half) qtyExtra += `<div class="sp">${sp.sets}세트</div><div class="pc">× ${sp.pcs}개입<br>= 총 ${sp.pieces}개</div>`;
-                else if (sp.unit === 'set') qtyExtra += `<div class="sp setin">세트${sp.pieces ? ` (=${sp.pieces}개)` : ''}</div><div class="pc">수량=세트 수${sp.pcs > 1 ? ` · 1세트 ${sp.pcs}개입` : ''}</div>`;
-                else if (sp.unit === 'unknown' || sp.unit === 'checking') qtyExtra += `<div class="sp unk">${sp.unit === 'checking' ? '확인 중…' : '⚠ 낱개? 세트?'}</div><div class="pc">${sp.pcs > 1 ? `1세트 ${sp.pcs}개입 · ` : ''}관리자 확인</div>`;
-                else qtyExtra += `<div class="sp">= ${sp.sets}세트</div><div class="pc">수량=낱개 · 1세트 ${sp.pcs}개입</div>` +
-                      (sp.rem || !sp.sets ? `<div class="spw">⚠ ${sp.sets ? '나머지 ' + sp.rem + '개' : '1세트 미만'}</div>` : '');
+                if (sp.half) qtyExtra += `<div class="sp">${sp.sets}セット</div><div class="pc">× ${sp.pcs}個入<br>= 計 ${sp.pieces}個</div>`;
+                else if (sp.unit === 'set') qtyExtra += `<div class="sp setin">セット${sp.pieces ? ` (=${sp.pieces}個)` : ''}</div><div class="pc">数量=セット数${sp.pcs > 1 ? ` · 1セット ${sp.pcs}個入` : ''}</div>`;
+                else if (sp.unit === 'unknown' || sp.unit === 'checking') qtyExtra += `<div class="sp unk">${sp.unit === 'checking' ? '確認中…' : '⚠ バラ？セット？'}</div><div class="pc">${sp.pcs > 1 ? `1セット ${sp.pcs}個入 · ` : ''}管理者に確認</div>`;
+                else qtyExtra += `<div class="sp">= ${sp.sets}セット</div><div class="pc">数量=バラ · 1セット ${sp.pcs}個入</div>` +
+                      (sp.rem || !sp.sets ? `<div class="spw">⚠ ${sp.sets ? '余り ' + sp.rem + '個' : '1セット未満'}</div>` : '');
                 rowCls = sp.unit === 'set' ? ' setin' : (sp.unit === 'unknown' || sp.unit === 'checking' ? ' unk' : ' half');
             } else if (l.pset > 0 && !l.isKuji) {
-                qtyExtra += `<div class="pc">${l.pset}P SET${l.sets ? `<br>× ${l.sets}세트` : ''}</div>`; rowCls = ' half';
+                qtyExtra += `<div class="pc">${l.pset}P SET${l.sets ? `<br>× ${l.sets}セット` : ''}</div>`; rowCls = ' half';
             } else if (l.pcs > 0 && (l.isHalf || !l.isKuji)) {
-                const u = l.unit || '세트';
-                qtyExtra += `<div class="pc">${l.total}${esc(u)} × ${l.pcs}개입<br>= 총 ${l.total * l.pcs}개</div>`; rowCls = ' half';
-            } else if (l.isHalf || (l.isSetName && !l.isKuji)) qtyExtra += '<div class="warn">⚠ 세트 개수 미기재</div>';
+                const u = l.unit || 'セット';
+                qtyExtra += `<div class="pc">${l.total}${esc(u)} × ${l.pcs}個入<br>= 計 ${l.total * l.pcs}個</div>`; rowCls = ' half';
+            } else if (l.isHalf || (l.isSetName && !l.isKuji)) qtyExtra += '<div class="warn">⚠ セット入数 未記載</div>';
             if (l.isSub) rowCls += ' ksub';
-            const locHtml = l.locs.map(x => `${esc(x.name)} : ${x.qty}개`).join('<br>') +
+            const locHtml = l.locs.map(x => `${esc(x.name)} : ${x.qty}個`).join('<br>') +
                 (l.tracking ? `<div class="tk">…${esc(String(l.tracking).slice(-6))}</div>` : '');
             const cls = 'card' + rowCls + (full ? ' full' : (p > 0 ? ' part' : '')) + (l.key === flashKey ? ' ' + (flashCls || 'flash') : '');
             html += `
@@ -1629,15 +1635,15 @@
                     <div class="lcs">${locHtml}</div>
                     <div class="cnt">
                         <div class="num">${full ? '✓ ' : ''}${p}<small> / ${l.total}</small></div>
-                        <div class="btns"><button class="mb" data-d="minus">−1</button><button class="mb all" data-d="all">전부</button></div>
+                        <div class="btns"><button class="mb" data-d="minus">−1</button><button class="mb all" data-d="all">全部</button></div>
                     </div>
                 </div>`;
         });
         if (!shown) {
             const next = firstOpenOrder(b, (oi + 1) % b.orders.length);
             html += (st.picked >= st.total)
-                ? `<div class="empty">🎉 모든 출고건 피킹 완료<br><span style="font-size:16px;color:#475569">오른쪽 위 「✅ 완료」를 눌러 분류 리스트를 인쇄하세요</span></div>`
-                : `<div class="empty">✅ 이 출고건은 피킹 완료<br><button class="hb" style="background:#0f766e;margin-top:14px" data-oi="${next}">다음 출고건 ${esc(b.orders[next].outNum)} ▶</button></div>`;
+                ? `<div class="empty">🎉 すべての出庫依頼のピッキング完了<br><span style="font-size:16px;color:#475569">右上の「✅ 完了」を押して仕分けリストを印刷してください</span></div>`
+                : `<div class="empty">✅ この出庫依頼はピッキング完了<br><button class="hb" style="background:#0f766e;margin-top:14px" data-oi="${next}">次の出庫依頼 ${esc(b.orders[next].outNum)} ▶</button></div>`;
         }
         const list = PK.root.querySelector('.list');
         const scrollTop = list.scrollTop;
@@ -1654,7 +1660,7 @@
     // ===== [v1.13.0] 전체 목록: 종이 피킹리스트처럼 모든 출고건·상품을 한 화면에 =====
     function setTextOf(l, kmap) {
         // 수량 아래 작은 글씨 (세트 정보) — 피킹 카드와 같은 기준
-        if (l.isTrk) return `<small>박스${l.boxKnown ? '' : ' ＊ 로케이션 없음'}</small>`;
+        if (l.isTrk) return `<small>箱${l.boxKnown ? '' : ' ＊ ロケーションなし'}</small>`;
         const t = [];
         if (l.isMain && l.setDiv > 0) t.push(Math.floor(l.total / l.setDiv) + ' set');
         else if (l.isKuji && !l.isMain && !l.isSub) {
@@ -1666,13 +1672,13 @@
         let warn = false;
         const sp = setPcsOf(l);
         if (sp) {
-            if (sp.half) t.push(sp.sets + '세트 × ' + sp.pcs + '개입 = ' + sp.pieces + '개');
-            else if (sp.unit === 'set') t.push('수량=세트 수' + (sp.pcs > 1 ? ' (= ' + sp.pieces + '개, 1세트 ' + sp.pcs + '개입)' : ''));
-            else if (sp.unit === 'unknown' || sp.unit === 'checking') { t.push('⚠ 낱개? 세트? 확인' + (sp.pcs > 1 ? ' (1세트 ' + sp.pcs + '개입)' : '')); warn = true; }
-            else { t.push('= ' + sp.sets + '세트 (1세트 ' + sp.pcs + '개입)' + (sp.rem ? ' ⚠ 나머지 ' + sp.rem + '개' : '')); if (sp.rem || !sp.sets) warn = true; }
-        } else if (l.pset > 0 && !l.isKuji) t.push(l.pset + 'P SET' + (l.sets ? ' × ' + l.sets + '세트' : ''));
-        else if (l.pcs > 0 && (l.isHalf || !l.isKuji)) t.push(l.total + (l.unit || '세트') + ' × ' + l.pcs + '개입 = ' + (l.total * l.pcs) + '개');
-        else if (l.isHalf || (l.isSetName && !l.isKuji)) { t.push('⚠ 세트 개수 미기재'); warn = true; }
+            if (sp.half) t.push(sp.sets + 'セット × ' + sp.pcs + '個入 = ' + sp.pieces + '個');
+            else if (sp.unit === 'set') t.push('数量=セット数' + (sp.pcs > 1 ? ' (= ' + sp.pieces + '個, 1セット ' + sp.pcs + '個入)' : ''));
+            else if (sp.unit === 'unknown' || sp.unit === 'checking') { t.push('⚠ バラ？セット？要確認' + (sp.pcs > 1 ? ' (1セット ' + sp.pcs + '個入)' : '')); warn = true; }
+            else { t.push('= ' + sp.sets + 'セット (1セット ' + sp.pcs + '個入)' + (sp.rem ? ' ⚠ 余り ' + sp.rem + '個' : '')); if (sp.rem || !sp.sets) warn = true; }
+        } else if (l.pset > 0 && !l.isKuji) t.push(l.pset + 'P SET' + (l.sets ? ' × ' + l.sets + 'セット' : ''));
+        else if (l.pcs > 0 && (l.isHalf || !l.isKuji)) t.push(l.total + (l.unit || 'セット') + ' × ' + l.pcs + '個入 = ' + (l.total * l.pcs) + '個');
+        else if (l.isHalf || (l.isSetName && !l.isKuji)) { t.push('⚠ セット入数 未記載'); warn = true; }
         return t.length ? `<small${warn ? ' class="w"' : ''}>${t.map(esc).join('<br>')}</small>` : '';
     }
     function openAllList() {
@@ -1682,10 +1688,10 @@
             ov = document.createElement('div');
             ov.id = 'tmtp-all';
             ov.innerHTML = `<div class="pan">
-                <div class="ah"><span class="t">📋 전체 목록</span><span class="s"></span>
-                    <button data-af="all">전체</button><button data-af="todo">남은 것만</button>
-                    <button class="x" data-aclose="1">✖ 닫기</button>
-                    <span class="hint">왼쪽 □ 를 누르면 1개씩 체크 · 줄을 누르면 그 상품 화면으로 이동</span></div>
+                <div class="ah"><span class="t">📋 全体リスト</span><span class="s"></span>
+                    <button data-af="all">全体</button><button data-af="todo">残りのみ</button>
+                    <button class="x" data-aclose="1">✖ 閉じる</button>
+                    <span class="hint">左の □ を押すと1個ずつチェック · 行を押すとその商品の画面へ移動</span></div>
                 <div class="ab"></div></div>`;
             ov.addEventListener('click', (e) => {
                 e.stopPropagation();
@@ -1725,10 +1731,10 @@
             return;
         }
         const nm = l.isTrk ? 'Tracking …' + esc(String(l.jan).slice(-6)) : esc(l.name);
-        modal(`<b>No.${esc(l.no)}</b> ${nm}<br>이미 다 체크되어 있습니다 (${p} / ${l.total}).`, [
-            ...(l.total > 1 ? [{ label: '1개 빼기', color: '#ca8a04', fn: () => addPick(key, -1) }] : []),
-            { label: '체크 전부 해제', color: '#dc2626', fn: () => { b.picked[key] = 0; saveBatch(b); render(); } },
-            { label: '닫기', color: '#6b7280' }
+        modal(`<b>No.${esc(l.no)}</b> ${nm}<br>すでに全部チェック済みです (${p} / ${l.total})。`, [
+            ...(l.total > 1 ? [{ label: '1個減らす', color: '#ca8a04', fn: () => addPick(key, -1) }] : []),
+            { label: 'チェックをすべて解除', color: '#dc2626', fn: () => { b.picked[key] = 0; saveBatch(b); render(); } },
+            { label: '閉じる', color: '#6b7280' }
         ]);
     }
     function closeAllList() {
@@ -1741,7 +1747,7 @@
         const b = PK.batch;
         const st = batchStats(b);
         const doneN = b.orders.filter((o, i) => orderStats(b, i).done).length;
-        ov.querySelector('.s').innerHTML = `출고 <b>${doneN}</b> / ${b.orders.length}건 완료　·　피킹 <b>${st.picked}</b> / ${st.total}`;
+        ov.querySelector('.s').innerHTML = `出庫 <b>${doneN}</b> / ${b.orders.length}件 完了　·　ピッキング <b>${st.picked}</b> / ${st.total}`;
         ov.querySelectorAll('[data-af]').forEach(x => x.classList.toggle('on', x.dataset.af === PK.allFilter));
         let html = '';
         b.orders.forEach((o, oi) => {
@@ -1767,15 +1773,15 @@
                     <td class="q">${l.total}${setTextOf(l, kmap)}</td>
                     <td class="lc">${locTxt || '-'}</td><td class="pk">${p} / ${l.total}</td></tr>`;
             });
-            const muk = (o.requests || []).filter(x => /무검품/.test(x)).map(x => `<span class="tag red">${esc(x)}</span>`).join('');
+            const muk = (o.requests || []).filter(x => /무검품|無検品/.test(x)).map(x => `<span class="tag red">${esc(x)}</span>`).join('');
             html += `<div class="os${oi === PK.oi ? ' cur' : ''}${os.done ? ' done' : ''}">
                 <div class="oh" data-aoi="${oi}"><span class="n">${os.done ? '✅ ' : ''}${esc(o.outNum)}</span><span class="r">${esc(o.receiver || '')}</span>${muk}
-                    <span class="p">${os.p} / ${os.t} ${unitOf(o)}</span><span class="go">이 출고건으로 ▶</span></div>
+                    <span class="p">${os.p} / ${os.t} ${unitOf(o)}</span><span class="go">この出庫依頼へ ▶</span></div>
                 <table><colgroup><col style="width:calc(76px*var(--z))"><col style="width:calc(56px*var(--z))"><col><col style="width:calc(160px*var(--z))"><col style="width:calc(170px*var(--z))"><col style="width:calc(100px*var(--z))"></colgroup>
-                <thead><tr><th>체크</th><th>No</th><th>${del ? 'Tracking' : '상품명 / JAN'}</th><th>${del ? '박스' : '수량'}</th><th>로케이션</th><th>피킹</th></tr></thead>
+                <thead><tr><th>チェック</th><th>No</th><th>${del ? 'Tracking' : '商品名 / JAN'}</th><th>${del ? '箱' : '数量'}</th><th>ロケーション</th><th>ピッキング</th></tr></thead>
                 <tbody>${rows}</tbody></table></div>`;
         });
-        if (!html) html = '<div class="emp">🎉 남은 피킹이 없습니다</div>';
+        if (!html) html = '<div class="emp">🎉 残りのピッキングはありません</div>';
         const ab = ov.querySelector('.ab');
         const top = ab.scrollTop;
         ab.innerHTML = html;
@@ -1789,8 +1795,8 @@
         const os = orderStats(b, l.oi);
         if (os.done) {
             const st = batchStats(b);
-            if (st.picked >= st.total) { toastMsg('🎉 모든 출고건 피킹 완료', true); render(l.key); return; }
-            toastMsg(`✅ ${esc(b.orders[l.oi].outNum)} 완료 → 다음 출고건`, true);
+            if (st.picked >= st.total) { toastMsg('🎉 すべての出庫依頼のピッキング完了', true); render(l.key); return; }
+            toastMsg(`✅ ${esc(b.orders[l.oi].outNum)} 完了 → 次の出庫依頼`, true);
             render(l.key);
             setTimeout(() => { if (PK && PK.oi === l.oi) { PK.oi = firstOpenOrder(b, (l.oi + 1) % b.orders.length); render(); PK.root.querySelector('.list').scrollTop = 0; } }, 900);
             return;
@@ -1803,7 +1809,7 @@
         if (!l) return;
         const cur = b.picked[key] || 0;
         const next = Math.max(0, Math.min(l.total, cur + d));
-        if (d > 0 && cur >= l.total) { beep(false); toastMsg('수량 초과', false); render(key, 'over'); return; }
+        if (d > 0 && cur >= l.total) { beep(false); toastMsg('数量オーバー', false); render(key, 'over'); return; }
         b.picked[key] = next;
         saveBatch(b);
         if (d > 0) afterPick(l); else render(key);
@@ -1818,7 +1824,7 @@
     }
     function pickOne(l) {
         const b = PK.batch;
-        if ((b.picked[l.key] || 0) >= l.total) { beep(false); toastMsg('수량 초과', false); render(l.key, 'over'); return; }
+        if ((b.picked[l.key] || 0) >= l.total) { beep(false); toastMsg('数量オーバー', false); render(l.key, 'over'); return; }
         b.picked[l.key] = (b.picked[l.key] || 0) + 1;
         saveBatch(b);
         beep(true);
@@ -1828,7 +1834,7 @@
     // 등급 표시: 잔코드에서 JAN 뒤에 붙은 부분 (-1, -A, S10, -H)
     function gradeOf(l) {
         const rest = String(l.jan).trim().slice(String(l.janBase).length).trim();
-        if (l.isMain) return '메인(세트)' + (rest ? ' ' + rest : '');
+        if (l.isMain) return 'メイン(セット)' + (rest ? ' ' + rest : '');
         return rest || '';
     }
 
@@ -1848,30 +1854,30 @@
             beep(false);
             if (other.length) {
                 const ois = Array.from(new Set(other.map(l => l.oi)));
-                modal(`이 상품은 지금 출고건(<b>${esc(b.orders[PK.oi].outNum)}</b>)이 아니라<br><b style="color:#dc2626">${ois.map(i => esc(b.orders[i].outNum)).join(', ')}</b> 출고건 상품입니다.`,
-                    ois.map(i => ({ label: `${b.orders[i].outNum}(으)로 이동`, color: '#0f766e', fn: () => { PK.oi = i; render(); PK.root.querySelector('.list').scrollTop = 0; } }))
-                        .concat([{ label: '닫기', color: '#6b7280' }]));
+                modal(`この商品は今の出庫依頼（<b>${esc(b.orders[PK.oi].outNum)}</b>）ではなく<br><b style="color:#dc2626">${ois.map(i => esc(b.orders[i].outNum)).join(', ')}</b> の商品です。`,
+                    ois.map(i => ({ label: `${b.orders[i].outNum} へ移動`, color: '#0f766e', fn: () => { PK.oi = i; render(); PK.root.querySelector('.list').scrollTop = 0; } }))
+                        .concat([{ label: '閉じる', color: '#6b7280' }]));
             } else if (b.split && b.allLines && b.allLines.some(match)) {
                 const op = b.split.part === 1 ? 2 : 1;
-                toastMsg(`이 상품은 <b>${PART_NAME[op]}</b> 담당 몫입니다<br><span style="font-size:16px">집지 말고 제자리에 두세요</span>`, false);
+                toastMsg(`この商品は<b>${PART_NAME[op]}</b>担当の分です<br><span style="font-size:16px">取らずに元の場所に置いてください</span>`, false);
             } else {
-                toastMsg(`목록에 없는 JAN<br><span style="font-size:16px">${esc(raw)}</span>`, false);
+                toastMsg(`リストにないJAN<br><span style="font-size:16px">${esc(raw)}</span>`, false);
             }
             return;
         }
         const exact = cur.filter(l => l.janN === code);
         const pool = exact.length ? exact : cur;
         const open = pool.filter(l => (b.picked[l.key] || 0) < l.total);
-        if (!open.length) { beep(false); toastMsg('이 상품은 이미 다 피킹했습니다', false); render(pool[0].key, 'over'); return; }
+        if (!open.length) { beep(false); toastMsg('この商品はすでに全部ピッキング済みです', false); render(pool[0].key, 'over'); return; }
         if (open.length === 1) { pickOne(open[0]); return; }
         // 같은 바코드에 등급·옵션이 여러 개 → 고르기
         beep(true);
-        modal(`같은 바코드 상품이 <b>${open.length}개</b> 있습니다.<br>집은 상품을 골라 주세요.`,
+        modal(`同じバーコードの商品が<b>${open.length}件</b>あります。<br>取った商品を選んでください。`,
             open.map(l => ({
                 label: `No.${l.no}  ${gradeOf(l)}${l.option ? ' [' + l.option + ']' : ''}  ${l.loc}  (${b.picked[l.key] || 0}/${l.total})`,
                 color: l.isMain ? '#b45309' : '#0f766e',
                 fn: () => pickOne(l)
-            })).concat([{ label: '취소', color: '#6b7280' }]), true);
+            })).concat([{ label: 'キャンセル', color: '#6b7280' }]), true);
     }
 
     let toastTimer = null;
@@ -1894,7 +1900,7 @@
         closeCamera();
         const wrap = document.createElement('div');
         wrap.id = 'tmtp-cam';
-        wrap.innerHTML = `<div class="cmsg">JAN 바코드를 화면 안에 맞춰 주세요</div><video playsinline muted></video><button>닫기</button>`;
+        wrap.innerHTML = `<div class="cmsg">JANバーコードを画面の中に合わせてください</div><video playsinline muted></video><button>閉じる</button>`;
         document.body.appendChild(wrap);
         wrap.querySelector('button').onclick = closeCamera;
         const video = wrap.querySelector('video');
@@ -1920,16 +1926,16 @@
                 };
                 loop();
             } else {
-                msg.textContent = '카메라 준비 중...';
+                msg.textContent = 'カメラ準備中...';
                 if (!window.ZXing) await loadScript(ZXING_URL);
                 const reader = new window.ZXing.BrowserMultiFormatReader();
                 camState.stop = () => { try { reader.reset(); } catch (e) {} };
-                msg.textContent = 'JAN 바코드를 화면 안에 맞춰 주세요';
+                msg.textContent = 'JANバーコードを画面の中に合わせてください';
                 await reader.decodeFromConstraints({ video: { facingMode: 'environment' } }, video, (res) => { if (res) onCode(res.getText()); });
             }
         } catch (e) {
             console.error('[태블릿피킹] 카메라 오류', e);
-            msg.textContent = '카메라를 켤 수 없습니다: ' + (e.message || e) + ' (브라우저 카메라 권한을 확인해 주세요)';
+            msg.textContent = 'カメラを起動できません: ' + (e.message || e) + ' (ブラウザのカメラ権限を確認してください)';
         }
     }
     function closeCamera() {
@@ -1957,31 +1963,31 @@
     function onCancelBatch() {
         const b = PK.batch;
         if (b.split) {
-            modal(`나눠서 하는 피킹(${PART_NAME[b.split.part]})을 취소할까요?`, [
-                { label: '내 몫만 그만두기', color: '#dc2626', fn: () => {
-                    modal('이 태블릿의 진행만 지웠습니다.<br><span style="font-size:14px;color:#475569">「피킹 중」은 그대로입니다 (상대 태블릿이 계속 진행). 내 몫은 상대에게 맡기거나 다시 [같이 피킹]으로 시작해 주세요.</span>', [{ label: 'OK', color: '#6b7280', fn: () => location.reload() }]);
+            modal(`分担ピッキング（${PART_NAME[b.split.part]}）をキャンセルしますか？`, [
+                { label: '自分の分だけやめる', color: '#dc2626', fn: () => {
+                    modal('このタブレットの進捗だけ消しました。<br><span style="font-size:14px;color:#475569">「ピッキング中」はそのままです（相手のタブレットは継続）。自分の分は相手に任せるか、もう一度 [一緒にピッキング] で始めてください。</span>', [{ label: 'OK', color: '#6b7280', fn: () => location.reload() }]);
                     clearBatch(); closePicker(true);
                 } },
-                { label: '둘 다 그만두기 (피킹 중 풀기)', color: '#7f1d1d', fn: async () => {
-                    const ov = overlayMsg('취소 중...');
+                { label: '2人ともやめる (ピッキング中を解除)', color: '#7f1d1d', fn: async () => {
+                    const ov = overlayMsg('キャンセル中...');
                     const ok = await cancelSystemPicking(b.orders);
                     ov.close();
-                    if (!ok) { modal('시스템 피킹 취소에 실패했습니다.<br>출고관리 화면의 「PICKING취소」로 풀어 주세요.', [{ label: 'OK', color: '#6b7280' }]); return; }
+                    if (!ok) { modal('システムのピッキング取消に失敗しました。<br>出庫管理画面でピッキングを取り消してください。', [{ label: 'OK', color: '#6b7280' }]); return; }
                     clearBatch(); closePicker(); location.reload();
                 } },
-                { label: '돌아가기', color: '#6b7280' }
+                { label: '戻る', color: '#6b7280' }
             ], true);
             return;
         }
-        modal(`이 피킹(출고 ${b.orders.length}건)을 취소할까요?<br><span style="font-size:14px;color:#475569">시스템의 「피킹 중」을 풀어서 다른 사람이 피킹할 수 있는 상태로 되돌립니다.</span>`, [
-            { label: '취소하기', color: '#dc2626', fn: async () => {
-                const ov = overlayMsg('취소 중...');
+        modal(`このピッキング（出庫${b.orders.length}件）をキャンセルしますか？<br><span style="font-size:14px;color:#475569">システムの「ピッキング中」を解除し、他の人がピッキングできる状態に戻します。</span>`, [
+            { label: 'キャンセルする', color: '#dc2626', fn: async () => {
+                const ov = overlayMsg('キャンセル中...');
                 const ok = await cancelSystemPicking(b.orders);
                 ov.close();
-                if (!ok) { modal('시스템 피킹 취소에 실패했습니다.<br>출고관리 화면의 「PICKING취소」로 풀어 주세요.', [{ label: 'OK', color: '#6b7280' }]); return; }
+                if (!ok) { modal('システムのピッキング取消に失敗しました。<br>出庫管理画面でピッキングを取り消してください。', [{ label: 'OK', color: '#6b7280' }]); return; }
                 clearBatch(); closePicker(); location.reload();
             } },
-            { label: '돌아가기', color: '#6b7280' }
+            { label: '戻る', color: '#6b7280' }
         ]);
     }
 
@@ -1992,16 +1998,16 @@
         const doPrint = () => choosePaper((paper) => {
             const ok = printSortSheet(b, paper);
             if (!ok) return;
-            modal('분류 리스트를 열었습니다.<br>이 피킹을 끝낼까요?', [
-                { label: '끝내기', color: '#16a34a', fn: () => { clearBatch(); closePicker(); } },
-                { label: '계속하기', color: '#6b7280' }
+            modal('仕分けリストを開きました。<br>このピッキングを終了しますか？', [
+                { label: '終了', color: '#16a34a', fn: () => { clearBatch(); closePicker(); } },
+                { label: '続ける', color: '#6b7280' }
             ]);
         });
         if (short.length) {
             const listHtml = short.slice(0, 8).map(l => `<li><b>${esc(b.orders[l.oi].outNum)}</b> No.${esc(l.no)}　${esc(l.loc)}　${l.isTrk ? 'Tracking …' + esc(String(l.tracking).slice(-6)) : esc(l.name).slice(0, 20)}　<b>${(b.picked[l.key] || 0)}/${l.total}</b></li>`).join('');
-            modal(`아직 <b style="color:#dc2626">${st.total - st.picked}개</b> 남아 있습니다.<ul style="text-align:left;font-size:14px;margin:8px 0">${listHtml}${short.length > 8 ? `<li>…외 ${short.length - 8}줄</li>` : ''}</ul>남은 것은 「결품」으로 인쇄할까요?`, [
-                { label: '결품으로 인쇄', color: '#dc2626', fn: doPrint },
-                { label: '돌아가기', color: '#6b7280' }
+            modal(`まだ<b style="color:#dc2626">${st.total - st.picked}個</b>残っています。<ul style="text-align:left;font-size:14px;margin:8px 0">${listHtml}${short.length > 8 ? `<li>…ほか ${short.length - 8}行</li>` : ''}</ul>残りは「欠品」として印刷しますか？`, [
+                { label: '欠品として印刷', color: '#dc2626', fn: doPrint },
+                { label: '戻る', color: '#6b7280' }
             ]);
         } else doPrint();
     }
@@ -2013,16 +2019,16 @@
         try { last = localStorage.getItem(PAPER_KEY) || 'a4'; } catch (e) {}
         const opts = [
             { v: 'a4', label: '🖨 A4' },
-            { v: '100', label: '🧾 100mm 롤지' },
-            { v: '80', label: '🧾 80mm 롤지' },
-            { v: '58', label: '🧾 58mm 롤지' }
+            { v: '100', label: '🧾 100mm ロール紙' },
+            { v: '80', label: '🧾 80mm ロール紙' },
+            { v: '58', label: '🧾 58mm ロール紙' }
         ];
         opts.sort((x, y) => (y.v === last) - (x.v === last));
-        modal('인쇄할 용지를 골라 주세요', opts.map((o, i) => ({
-            label: o.label + (i === 0 ? ' (지난번)' : ''),
+        modal('印刷する用紙を選んでください', opts.map((o, i) => ({
+            label: o.label + (i === 0 ? ' (前回)' : ''),
             color: i === 0 ? '#16a34a' : '#334155',
             fn: () => { try { localStorage.setItem(PAPER_KEY, o.v); } catch (e) {} cb(o.v); }
-        })).concat([{ label: '돌아가기', color: '#6b7280' }]));
+        })).concat([{ label: '戻る', color: '#6b7280' }]));
     }
 
     function printSortSheet(b, paper) {
@@ -2046,7 +2052,7 @@
                         <div class="on">${esc(o.outNum)}${o.isOcean ? ' <span class="oct">OCEAN</span>' : ''}</div>
                         <div class="rv">${esc(o.receiver)}</div>
                     </div>
-                    <div class="os">${got} / ${need} ${isDelivery(o) ? '박스' : '개'}${need - got ? `<div class="kp">${isDelivery(o) ? '미확인' : '결품'} ${need - got}</div>` : ''}</div>
+                    <div class="os">${got} / ${need} ${isDelivery(o) ? '箱' : '個'}${need - got ? `<div class="kp">${isDelivery(o) ? '未確認' : '欠品'} ${need - got}</div>` : ''}</div>
                 </div>
                 ${reqs ? `<div class="rqs">${reqs}</div>` : ''}
             </section>`;
@@ -2054,7 +2060,7 @@
 
         const qrJs = b.orders.map((o, oi) => `try{new QRCode(document.getElementById("qr${oi}"),{text:${JSON.stringify(String(o.outNum))},width:56,height:56,correctLevel:1})}catch(e){}`).join('');
         const html = `<!DOCTYPE html><html lang="ko"><head><meta charset="UTF-8"><meta name="tm-tablet-print" content="1"><meta name="viewport" content="width=device-width,initial-scale=1">
-            <title>분류 리스트 ${fmt(created)}</title>
+            <title>仕分けリスト ${fmt(created)}</title>
             <style>
                 @page{size:A4;margin:8mm}
                 body{font-family:"Malgun Gothic","Hiragino Sans","Meiryo",sans-serif;margin:0;color:#000;background:#e5e7eb}
@@ -2093,10 +2099,10 @@
                 .np button{font-size:18px;font-weight:900;padding:10px 30px;border:none;border-radius:10px;background:#22c55e;color:#fff}
                 @media print{body{background:#fff}.np{display:none}.wrap{padding:0;max-width:none}}
             </style></head><body>
-            <div class="np"><button onclick="window.print()">🖨 인쇄</button></div>
+            <div class="np"><button onclick="window.print()">🖨 印刷</button></div>
             <div class="wrap">
-                <div class="top"><h1>분류 리스트</h1>
-                    <div class="sm">${fmt(created)} 시작 / ${fmt(new Date())} 완료<br>출고 ${b.orders.length}건${shortTotal ? ` <span class="kp">미완료 ${shortTotal}</span>` : ''}</div>
+                <div class="top"><h1>仕分けリスト</h1>
+                    <div class="sm">${fmt(created)} 開始 / ${fmt(new Date())} 完了<br>出庫 ${b.orders.length}件${shortTotal ? ` <span class="kp">未完了 ${shortTotal}</span>` : ''}</div>
                 </div>
                 ${blocks}
             </div>
@@ -2113,7 +2119,7 @@
             <\/script>
             </body></html>`;
         const w = window.open('', '_blank');
-        if (!w) { modal('팝업이 차단되었습니다. 브라우저에서 팝업을 허용해 주세요.', [{ label: 'OK', color: '#6b7280' }]); return false; }
+        if (!w) { modal('ポップアップがブロックされました。ブラウザでポップアップを許可してください。', [{ label: 'OK', color: '#6b7280' }]); return false; }
         w.document.open(); w.document.write(html); w.document.close();
         return true;
     }
@@ -2134,13 +2140,13 @@
             // [v1.6.0] 상품 정보는 인쇄하지 않음 (출고건 정보 + 결품 개수만)
             const reqs = (o.requests || []).map(x => `<span class="rq">${esc(x)}</span>`).join('') + (o.requirementMsg ? `<div>📝 ${esc(o.requirementMsg)}</div>` : '');
             return `<div class="ord">
-                <div class="oh"><div class="qr" id="qr${oi}"></div><div><div class="on">${esc(o.outNum)}</div><div class="rv">${esc(o.receiver)}${o.isOcean ? ' <b>[OCEAN]</b>' : ''}</div><div class="ct">${got}/${need}${isDelivery(o) ? '박스' : '개'}${need - got ? ` <span class="kp">${isDelivery(o) ? '미확인' : '결품'}${need - got}</span>` : ''}</div></div></div>
+                <div class="oh"><div class="qr" id="qr${oi}"></div><div><div class="on">${esc(o.outNum)}</div><div class="rv">${esc(o.receiver)}${o.isOcean ? ' <b>[OCEAN]</b>' : ''}</div><div class="ct">${got}/${need}${isDelivery(o) ? '箱' : '個'}${need - got ? ` <span class="kp">${isDelivery(o) ? '未確認' : '欠品'}${need - got}</span>` : ''}</div></div></div>
                 ${reqs ? `<div class="rqs">${reqs}</div>` : ''}
             </div>`;
         }).join('');
         const qrJs = b.orders.map((o, oi) => `try{new QRCode(document.getElementById("qr${oi}"),{text:${JSON.stringify(String(o.outNum))},width:${paper === '58' ? 44 : 56},height:${paper === '58' ? 44 : 56},correctLevel:1})}catch(e){}`).join('');
         const html = `<!DOCTYPE html><html lang="ko"><head><meta charset="UTF-8"><meta name="tm-tablet-print" content="1"><meta name="viewport" content="width=device-width,initial-scale=1">
-            <title>분류 ${ts}</title>
+            <title>仕分け ${ts}</title>
             <style>
                 @page{size:${paper}mm auto;margin:2mm}
                 body{margin:0;font-family:"Malgun Gothic","Hiragino Sans","Meiryo",sans-serif;color:#000;background:#e5e7eb}
@@ -2169,9 +2175,9 @@
                 .np button{font-size:18px;font-weight:900;padding:10px 30px;border:none;border-radius:10px;background:#22c55e;color:#fff}
                 @media print{body{background:#fff}.np{display:none}.wrap{padding:0}}
             </style></head><body>
-            <div class="np"><button onclick="window.print()">🖨 인쇄</button></div>
+            <div class="np"><button onclick="window.print()">🖨 印刷</button></div>
             <div class="wrap">
-                <div class="tp">분류 리스트<small>${ts}　출고 ${b.orders.length}건${shortAll ? `　미완료 ${shortAll}` : ''}</small></div>
+                <div class="tp">仕分けリスト<small>${ts}　出庫 ${b.orders.length}件${shortAll ? `　未完了 ${shortAll}` : ''}</small></div>
                 ${blocks}
             </div>
             <script>
@@ -2185,7 +2191,7 @@
                 })();
             <\/script></body></html>`;
         const w = window.open('', '_blank');
-        if (!w) { modal('팝업이 차단되었습니다. 브라우저에서 팝업을 허용해 주세요.', [{ label: 'OK', color: '#6b7280' }]); return false; }
+        if (!w) { modal('ポップアップがブロックされました。ブラウザでポップアップを許可してください。', [{ label: 'OK', color: '#6b7280' }]); return false; }
         w.document.open(); w.document.write(html); w.document.close();
         return true;
     }
@@ -2235,8 +2241,8 @@
             const btnCss = 'border:none;border-radius:10px;padding:12px 18px;font-size:17px;font-weight:bold;';
             if (isPackingList()) {
                 bar.innerHTML =
-                    '<span style="font-size:12px;font-weight:bold;color:#0f766e;">✅ 태블릿 피킹 ON</span>' +
-                    '<button type="button" data-act="start" style="' + btnCss + 'background:#0f766e;color:#fff;">📱 피킹 시작</button>' +
+                    '<span style="font-size:12px;font-weight:bold;color:#0f766e;">✅ タブレットピッキング ON</span>' +
+                    '<button type="button" data-act="start" style="' + btnCss + 'background:#0f766e;color:#fff;">📱 ピッキング開始</button>' +
                     '<button type="button" data-act="filter" style="' + btnCss + 'background:#fff;color:#0f766e;border:2px solid #0f766e;"></button>';
                 bar.querySelector('[data-act="start"]').onclick = onStartClick;
                 bar.querySelector('[data-act="filter"]').onclick = () => {
@@ -2247,8 +2253,8 @@
                 };
             } else {
                 bar.innerHTML =
-                    '<span style="font-size:12px;font-weight:bold;color:#0f766e;">✅ 태블릿 피킹 ON</span>' +
-                    '<button type="button" data-act="go" style="' + btnCss + 'background:#0f766e;color:#fff;">📱 피킹 화면으로</button>';
+                    '<span style="font-size:12px;font-weight:bold;color:#0f766e;">✅ タブレットピッキング ON</span>' +
+                    '<button type="button" data-act="go" style="' + btnCss + 'background:#0f766e;color:#fff;">📱 ピッキング画面へ</button>';
                 bar.querySelector('[data-act="go"]').onclick = () => { location.href = location.origin + '/admin/shipping/packing'; };
             }
             document.body.appendChild(bar);
@@ -2256,11 +2262,11 @@
         if (isPackingList()) {
             const n = document.querySelectorAll('input.sub_checkbox:checked').length;
             const sb = bar.querySelector('[data-act="start"]');
-            const txt = n ? `📱 피킹 시작 (${n}건)` : '📱 피킹 시작';
+            const txt = n ? `📱 ピッキング開始 (${n}件)` : '📱 ピッキング開始';
             if (sb && sb.textContent !== txt) sb.textContent = txt;
             const fb = bar.querySelector('[data-act="filter"]');
             const sel = document.querySelector('select[name="s_picking"]');
-            const ftxt = sel && sel.value === '2' ? '👀 전체 보기' : '🆓 미피킹만';
+            const ftxt = sel && sel.value === '2' ? '👀 全件表示' : '🆓 未ピッキングのみ';
             if (fb && fb.textContent !== ftxt) fb.textContent = ftxt;
         }
     }
