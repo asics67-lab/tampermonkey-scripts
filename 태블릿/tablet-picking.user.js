@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [피킹] 태블릿 피킹 (タブレットピッキング)
 // @namespace    https://github.com/asics67-lab/tampermonkey-scripts
-// @version      1.20.0
+// @version      1.21.0
 // @description  피킹리스트를 인쇄하지 않고 태블릿에서 바로 보면서 피킹. 출고건 선택 → 로케이션 순서로 합친 피킹 화면 → 탭/JAN 스캔으로 체크 → 완료 후 출고건별 仕分けリスト 인쇄.
 // @author       물류팀
 // @match        https://www.platform.co.jp/admin/shipping/packing*
@@ -172,6 +172,11 @@
  *  - 시스템 데이터와 맞춰 보는 부분(세트 표기 인식, 시트 이름, 발주번호 헤더 등)은 한국어도 그대로 인식
  *  - 「무검품 출하」「완충재 추가」 태그도 「無検品出荷」「緩衝材追加」로 표시
  *  - 콘솔 로그와 주석은 한국어 그대로 (현장에서는 안 보임)
+ *
+ *  v1.21.0 (2026-12-15) — 상품 이미지 크게 보기
+ *  - 상품 카드의 이미지를 누르면 화면 가득 크게 보임 (상품명·JAN·로케이션 함께 표시). 아무 데나 누르면 닫힘
+ *  - 이미지를 눌러도 피킹 수량은 올라가지 않음 (예전엔 이미지도 카드의 일부라 +1이 됐음)
+ *  - 큰 화면은 원본 이미지(image_url)를 우선 사용, 없으면 썸네일
  * ============================================================
  */
 
@@ -392,6 +397,7 @@
                 pcs: si.pcs, unit: si.unit, pset: si.pset, sets: si.sets,
                 isHalf: isHalf,
                 img: it.image_url_thumb || it.image_url || '',
+                imgL: it.image_url || it.image_url_thumb || '',
                 qty: qty,
                 locs: extractLocEntries(it, qty),
                 tracking: String(it.tracking_no || it.invoice_id || it.tracking || it.invoice_no || it.delivery_tracking_no || '').trim()
@@ -513,7 +519,7 @@
                     key: 'O' + oi + 'L' + i, oi: oi, no: no,
                     loc: firstLoc(it), locs: it.locs,
                     jan: it.jan, janN: normJan(it.jan), janBase: base,
-                    name: it.name, option: it.option, pcs: it.pcs, isHalf: it.isHalf, img: it.img,
+                    name: it.name, option: it.option, pcs: it.pcs, isHalf: it.isHalf, img: it.img, imgL: it.imgL || '',
                     unit: it.unit || '', pset: it.pset || 0, sets: it.sets || 0, isSetName: !!it.isSetName, section: it.section || '',
                     tracking: it.tracking, total: it.qty,
                     alloc: [{ oi: oi, qty: it.qty, tracking: it.tracking }],
@@ -967,6 +973,26 @@
         Object.keys(batch.picked).forEach(k => { if (!mine.some(l => l.key === k)) delete batch.picked[k]; });
         return true;
     }
+    // [v1.21.0] 상품 이미지 크게 보기
+    function showBigImage(src, key) {
+        if (!src) return;
+        const l = PK && PK.batch ? PK.batch.lines.find(x => x.key === key) : null;
+        const ov = document.createElement('div');
+        ov.style.cssText = 'position:fixed;inset:0;z-index:100001;background:rgba(15,23,42,.92);display:flex;flex-direction:column;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;cursor:zoom-out';
+        const info = l ? `<div style="color:#fff;font:700 18px/1.4 sans-serif;text-align:center;margin-bottom:12px;max-width:95vw">${l.no ? 'No.' + esc(l.no) + '　' : ''}${esc(l.name || '')}<div style="font-size:15px;font-weight:600;color:#cbd5e1;margin-top:4px">JAN ${esc(l.jan || '')}${l.loc ? '　📍 ' + esc(l.loc) : ''}</div></div>` : '';
+        ov.innerHTML = info +
+            `<img src="${esc(src)}" alt="" style="max-width:96vw;max-height:${l ? '78vh' : '88vh'};object-fit:contain;background:#fff;border-radius:12px">` +
+            '<div style="color:#e2e8f0;font:600 15px sans-serif;margin-top:14px">画面をタップすると閉じます</div>';
+        const im = ov.querySelector('img');
+        // 원본 이미지를 못 불러오면 썸네일로
+        if (l && l.img && l.img !== src) im.addEventListener('error', () => { im.src = l.img; }, { once: true });
+        const close = () => { ov.remove(); document.removeEventListener('keydown', onKey, true); };
+        const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } };
+        ov.addEventListener('click', close);
+        document.addEventListener('keydown', onKey, true);
+        document.body.appendChild(ov);
+    }
+
     function onSplitClick() {
         const b = PK.batch;
         if (b.split) {
@@ -1257,6 +1283,7 @@
         grid-template-areas:"no img info qty lcs cnt"}
     #tmtp .card .body{display:contents}
     #tmtp .card .no{grid-area:no;width:auto;font-size:calc(30px*var(--z))}
+    #tmtp .img[data-zimg]{cursor:zoom-in}
     #tmtp .card .img{grid-area:img;width:auto;height:auto;margin:calc(10px*var(--z));border-radius:12px;align-self:center;aspect-ratio:1/1}
     #tmtp .card .img img{width:100%;height:100%;object-fit:contain}
     #tmtp .card .info{grid-area:info;padding:calc(12px*var(--z)) calc(14px*var(--z));display:flex;flex-direction:column;justify-content:center;gap:calc(6px*var(--z))}
@@ -1424,6 +1451,9 @@
             if (e.target.closest('[data-kreload]')) { refreshKujiSheet(true); refreshSetPcs(true); toastMsg('セット基準シートを再読み込み中...', true); return; }
             const mb = e.target.closest('.mb');
             const card = e.target.closest('.card');
+            // [v1.21.0] 이미지를 누르면 크게 보기 (피킹 수량은 올리지 않음)
+            const zi = e.target.closest('[data-zimg]');
+            if (zi && card) { showBigImage(zi.dataset.zimg, card.dataset.key); return; }
             if (!card) return;
             const key = card.dataset.key;
             if (mb) {
@@ -1624,7 +1654,7 @@
                 <div class="${cls}" data-key="${esc(l.key)}">
                     <div class="no">${esc(l.no)}</div>
                     <div class="body">
-                        <div class="img">${l.img ? `<img src="${esc(l.img)}" alt="">` : ''}</div>
+                        <div class="img"${l.img ? ` data-zimg="${esc(l.imgL || l.img)}"` : ''}>${l.img ? `<img src="${esc(l.img)}" alt="">` : ''}</div>
                         <div class="info">
                             <div class="nm">${l.isSub ? '<span class="sb2">└</span>' : ''}${esc(l.name)}</div>
                             <div class="jan">${janHtml}</div>
