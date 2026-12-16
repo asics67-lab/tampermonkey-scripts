@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [피킹] 태블릿 피킹 (タブレットピッキング)
 // @namespace    https://github.com/asics67-lab/tampermonkey-scripts
-// @version      1.22.0
+// @version      1.23.0
 // @description  피킹리스트를 인쇄하지 않고 태블릿에서 바로 보면서 피킹. 출고건 선택 → 로케이션 순서로 합친 피킹 화면 → 탭/JAN 스캔으로 체크 → 완료 후 출고건별 仕分けリスト 인쇄.
 // @author       물류팀
 // @match        https://www.platform.co.jp/admin/shipping/packing*
@@ -185,6 +185,15 @@
  *  - 입력칸 밖에서 들어오는 스캔도 받는 예비 처리 강화: 글자 간격 80ms → 200ms,
  *    Android에서 글자가 Unidentified로 오는 경우 키 코드로 읽기, Tab으로 끝나는 스캐너도 인식
  *  - 다른 버튼에 포커스가 있을 때 스캐너의 Enter가 그 버튼을 눌러 버리던 문제 방지
+ *
+ *  v1.23.0 (2026-12-16) — 피킹 도중에 2번이 합류 (QR 넘겨주기)
+ *  - 1번이 피킹하다가 아무 때나 [👥 2人で分担] → 아직 하나도 안 집은 줄 중 로케이션 뒤쪽 절반을 2번 몫으로 떼어 QR로 표시
+ *    (이미 집은 줄·일부만 집은 줄은 1번에 남음 → 겹칠 일 없음)
+ *  - 2번은 출고관리 화면 [👥 分担を受け取る] → 스캐너나 카메라로 QR을 찍으면 자기 몫만 바로 뜸
+ *  - QR 내용: TPH-출고ID-종류-전체줄수-넘긴줄번호 (영숫자와 - . 만 써서 블루투스 스캐너로도 읽힘)
+ *  - 2번에서 만든 줄 수가 1번과 다르면(그 사이 출고건 내용이 바뀜) 시작하지 않고 알려 줌
+ *  - 1번은 나눈 뒤 같은 버튼으로 QR을 다시 띄울 수 있음
+ *  - 예전 방식(처음부터 앞/뒤 절반 자동 계산, [一緒にピッキング])은 QR 방식으로 바꿈
  * ============================================================
  */
 
@@ -840,7 +849,7 @@
                 const rest = boxes.filter(b => !takenBoxes.includes(b));
                 modal(`次の出庫依頼はすでに<b style="color:#dc2626">他の人がピッキング中</b>です:<br><b>${names}</b>`, [
                     ...(rest.length ? [{ label: `除外して開始 (${rest.length}件)`, color: '#0f766e', fn: () => checkIssueAndStart(rest) }] : []),
-                    ...(boxes.length === 1 ? [{ label: '👥 一緒にピッキング (後半担当)', color: '#7c3aed', fn: () => startJoin(boxes[0]) }] : []),
+                    ...(boxes.length === 1 ? [{ label: '👥 分担を受け取る (QR)', color: '#7c3aed', fn: () => openReceive() }] : []),
                     { label: 'キャンセル', color: '#6b7280', fn: () => location.reload() }
                 ]);
                 return;
@@ -949,7 +958,7 @@
      *  두 태블릿이 같은 출고건 데이터로 똑같은 결과가 나오도록 계산 (서로 통신하지 않음)
      *  로케이션 순서로 줄을 세우고 수량 합이 절반이 될 때까지 = 1번(앞쪽), 나머지 = 2번(뒤쪽)
      *  쿠지는 같은 세트(같은 기본 JAN) 줄을 한쪽에 몰아 줌 */
-    const PART_NAME = { 1: '1番 · 前半', 2: '2番 · 後半' };
+    const PART_NAME = { 1: '1番', 2: '2番' };
     function splitPartOf(lines) {
         const groups = new Map();
         lines.forEach(l => {
@@ -1001,25 +1010,72 @@
         document.body.appendChild(ov);
     }
 
+    // [v1.23.0] 피킹 도중 2번에게 넘겨주기 (QR)
+    const HANDOFF_RE = /^TPH-(\d+)-([A-Za-z0-9_]+)-(\d+)-([\d.]+)$/;
+    const lineIdx = (key) => parseInt(String(key).replace(/^O\d+L/, ''), 10);
+    function handoffTag(o, part) {
+        o.requests = [`👥 分担ピッキング ${part}/2 · もう1台の分と合わせて梱包`].concat((o.requests || []).filter(x => !/^👥 (나눠 피킹|分担ピッキング)/.test(x)));
+    }
+    async function showHandoffQR(b) {
+        const code = b.split && b.split.code;
+        if (!code) return;
+        const qid = 'tmtp-hqr-' + Date.now();
+        const n = (b.split.handed || []).length;
+        modal(`<b>2番のタブレットでこのQRを読んでください</b><br>
+            <div id="${qid}" style="display:flex;justify-content:center;margin:14px 0"></div>
+            <span style="font-size:14px;color:#475569">2番: 出庫管理画面の [👥 分担を受け取る] → スキャナーかカメラでこのQRを読む<br>渡した分: ${n}行（このタブレットの画面からは消えています）</span>`,
+            [{ label: '閉じる', color: '#6b7280' }]);
+        try {
+            if (!window.QRCode) await loadScript(QR_URL);
+            const el = document.getElementById(qid);
+            if (el) new window.QRCode(el, { text: code, width: 260, height: 260, correctLevel: 1 });
+        } catch (e) {
+            const el = document.getElementById(qid);
+            if (el) el.textContent = code;
+        }
+    }
     function onSplitClick() {
         const b = PK.batch;
+        if (b.split && b.split.part === 1 && b.split.code) { showHandoffQR(b); return; }
         if (b.split) {
             modal(`このピッキングは2人で分けたうちの<b>${PART_NAME[b.split.part]}</b>担当です。<br><span style="font-size:14px;color:#475569">相手のタブレットの分はこの画面に表示されません。</span>`, [{ label: 'OK', color: '#6b7280' }]);
             return;
         }
         if (b.orders.length !== 1) { modal('2人で分担は出庫依頼<b>1件</b>で始めたピッキングでのみ使えます。', [{ label: 'OK', color: '#6b7280' }]); return; }
-        const pm = splitPartOf(b.lines);
-        const p1 = b.lines.filter(l => pm.get(l.key) === 1), p2 = b.lines.filter(l => pm.get(l.key) === 2);
-        if (!p1.length || !p2.length) { modal('商品が1行だけなので分けられません。', [{ label: 'OK', color: '#6b7280' }]); return; }
-        const done2 = p2.filter(l => (b.picked[l.key] || 0) > 0);
-        if (done2.length) {
-            modal(`後半（2番の分）の行をすでにピッキングしています。<br><b>${done2.slice(0, 6).map(l => 'No.' + esc(l.no) + ' ' + esc(l.loc)).join(', ')}${done2.length > 6 ? ' …' : ''}</b><br><span style="font-size:14px;color:#475569">このまま分けると2番が同じ商品をもう一度取ります。これらの行のチェックを外し、商品を元の場所に戻してからもう一度押してください。</span>`, [{ label: 'OK', color: '#6b7280' }]);
-            return;
-        }
-        const sum = (arr) => arr.reduce((a, l) => a + l.total, 0);
-        const lastLoc = p1.map(l => l.loc).sort(locCompare).pop();
-        modal(`この出庫依頼を2人で分けますか？<br><br>このタブレット: <b>前半 ${p1.length}行 · ${sum(p1)}個</b> (ロケーション ~${esc(lastLoc)})<br>もう1台: <b>後半 ${p2.length}行 · ${sum(p2)}個</b><br><br><span style="font-size:14px;color:#475569">もう1台で同じ出庫依頼を選び、[📱 タブレットピッキング] → [👥 一緒にピッキング (後半担当)] を押してもらってください。</span>`, [
-            { label: '👥 分ける', color: '#7c3aed', fn: () => { applySplit(b, 1); saveBatch(b); PK.oi = 0; updateSplitUI(); render(); toastMsg('前半だけ残しました', true); } },
+        // 아직 하나도 안 집은 줄만 넘길 수 있음. 쿠지는 같은 세트 줄을 한 묶음으로
+        const groups = new Map();
+        b.lines.forEach(l => {
+            const g = l.isKuji ? 'K' + l.janBase : l.key;
+            if (!groups.has(g)) groups.set(g, { loc: l.loc, keys: [], total: 0, touched: false, first: l.key });
+            const x = groups.get(g);
+            x.keys.push(l.key); x.total += l.total;
+            if ((b.picked[l.key] || 0) > 0) x.touched = true;
+            if (locCompare(l.loc, x.loc) < 0) x.loc = l.loc;
+        });
+        const free = Array.from(groups.values()).filter(g => !g.touched)
+            .sort((a, c) => locCompare(a.loc, c.loc) || a.first.localeCompare(c.first, 'en', { numeric: true }));
+        if (free.length < 2) { modal('まだ取っていない行が少ないので分けられません。<br><span style="font-size:14px;color:#475569">このまま1人で続けてください。</span>', [{ label: 'OK', color: '#6b7280' }]); return; }
+        const freeTotal = free.reduce((a, g) => a + g.total, 0);
+        // 로케이션 뒤쪽부터 절반(수량 기준)을 2번 몫으로
+        const give = [];
+        let acc = 0;
+        for (let k = free.length - 1; k > 0 && acc < freeTotal / 2; k--) { give.unshift(free[k]); acc += free[k].total; }
+        const giveKeys = give.flatMap(g => g.keys);
+        const keepFree = free.filter(g => !give.includes(g));
+        const sumQ = (arr) => arr.reduce((a, g) => a + g.total, 0);
+        const firstLoc = give.map(g => g.loc).sort(locCompare)[0];
+        modal(`まだ取っていない行を2人で分けますか？<br><br>このタブレット: <b>${keepFree.length}行 · ${sumQ(keepFree)}個</b> (ロケーション前半)<br>2番に渡す: <b>${give.length}行 · ${sumQ(give)}個</b> (ロケーション ${esc(firstLoc)} から後ろ)<br><br><span style="font-size:14px;color:#475569">取り終わった行・途中の行はこのタブレットに残ります。<br>次の画面のQRを2番のタブレットで読んでもらってください。</span>`, [
+            { label: '👥 分けてQRを表示', color: '#7c3aed', fn: () => {
+                const all = b.allLines || b.lines;
+                const o = b.orders[0];
+                const code = `TPH-${o.id}-${o.type}-${all.length}-${giveKeys.map(lineIdx).sort((x, y) => x - y).join('.')}`;
+                b.allLines = all;
+                b.lines = b.lines.filter(l => !giveKeys.includes(l.key));
+                b.split = { part: 1, handed: giveKeys, code: code };
+                handoffTag(o, 1);
+                saveBatch(b); PK.oi = 0; updateSplitUI(); render();
+                showHandoffQR(b);
+            } },
             { label: 'キャンセル', color: '#6b7280' }
         ]);
     }
@@ -1030,13 +1086,45 @@
         const ttl = PK.root.querySelector('.hd .ttl');
         if (btn) {
             btn.style.display = (b.orders.length === 1 || b.split) ? '' : 'none';
-            btn.textContent = b.split ? `👥 ${PART_NAME[b.split.part]}` : '👥 2人で分担';
+            btn.textContent = !b.split ? '👥 2人で分担' : (b.split.part === 1 && b.split.code ? '👥 QRを再表示' : `👥 ${PART_NAME[b.split.part]}`);
         }
         if (ttl) ttl.textContent = b.split ? `📱 ピッキング (${b.split.part}/2)` : '📱 ピッキング';
     }
-    // 2번 태블릿: 다른 사람이 피킹 중인 출고건 1건의 뒤쪽 절반으로 시작 (「피킹 중」은 이미 걸려 있으므로 건드리지 않음)
-    async function startJoin(box) {
-        const t = readSelectedTasks([box])[0];
+    // [v1.23.0] 2번 태블릿: 1번이 띄운 QR을 읽어서 넘겨받은 줄만으로 시작 (「피킹 중」은 1번이 이미 걸어 둠)
+    function openReceive() {
+        const cur = loadBatch();
+        if (cur) {
+            modal('このタブレットに途中のピッキングがあります。<br><span style="font-size:14px;color:#475569">先に [📱 ピッキング再開] から完了か中断をしてください。</span>', [{ label: 'OK', color: '#6b7280' }]);
+            return;
+        }
+        const iid = 'tmtp-recv-' + Date.now();
+        modal(`<b>1番のタブレットに表示されたQRを読んでください</b><br>
+            <input id="${iid}" type="text" inputmode="none" autocomplete="off" placeholder="ここでスキャン" style="width:100%;box-sizing:border-box;margin-top:12px;font-size:18px;padding:10px 12px;border:2px solid #7c3aed;border-radius:10px">`, [
+            { label: '📷 カメラで読む', color: '#7c3aed', fn: () => openCamera((t) => { closeCamera(); receiveHandoff(t); }, '1番のQRを画面の中に合わせてください') },
+            { label: 'キャンセル', color: '#6b7280' }
+        ]);
+        const inp = document.getElementById(iid);
+        if (inp) {
+            setTimeout(() => inp.focus(), 50);
+            inp.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter' || (e.key === 'Tab' && inp.value.trim())) {
+                    e.preventDefault();
+                    const v = inp.value; inp.value = '';
+                    const m = inp.closest('div[style*="position:fixed"]');
+                    if (m) m.remove();
+                    receiveHandoff(v);
+                }
+            });
+        }
+    }
+    async function receiveHandoff(raw) {
+        const m = HANDOFF_RE.exec(String(raw || '').trim());
+        if (!m) { modal('分担用のQRではありません。<br><span style="font-size:14px;color:#475569">1番のタブレットの [👥 2人で分担] で表示されたQRを読んでください。</span>', [{ label: 'OK', color: '#6b7280' }]); return; }
+        const id = m[1], type = m[2], n = parseInt(m[3], 10);
+        const idxs = new Set(m[4].split('.').filter(Boolean).map(x => parseInt(x, 10)));
+        const box = document.querySelector(`input.sub_checkbox[data-id="${id}"][data-type="${type}"]`) || document.querySelector(`input.sub_checkbox[data-id="${id}"]`);
+        const t = box ? readSelectedTasks([box])[0] : { id: id, type: type, outNum: id, receiver: '-', isOcean: false };
+        t.type = type;
         const csrf = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
         const ov = overlayMsg('データ読み込み中...');
         let d = null;
@@ -1044,11 +1132,18 @@
         ov.close();
         if (!d || !d.items.length) { modal('商品データを読み込めませんでした。画面を再読み込みしてからもう一度お試しください。', [{ label: 'OK', color: '#6b7280' }]); return; }
         const order = { id: t.id, outNum: t.outNum, receiver: t.receiver, isOcean: t.isOcean, type: t.type, items: d.items, requests: d.requests, requirementMsg: d.requirementMsg };
-        const batch = { id: 'B' + Date.now(), createdAt: new Date().toISOString(), orders: [order], lines: buildLines([order]), picked: {}, failed: [] };
-        if (!applySplit(batch, 2)) { modal('この出庫依頼は商品が1行だけなので分けられません。', [{ label: 'OK', color: '#6b7280' }]); return; }
+        const all = buildLines([order]);
+        if (all.length !== n) {
+            modal(`1番のタブレットと出庫依頼の内容が合いません（${n}行 / ${all.length}行）。<br><span style="font-size:14px;color:#475569">その間に出庫依頼の内容が変わった可能性があります。1番で確認してください。</span>`, [{ label: 'OK', color: '#6b7280' }]);
+            return;
+        }
+        const mine = all.filter(l => idxs.has(lineIdx(l.key)));
+        if (!mine.length) { modal('渡された行が見つかりません。1番で確認してください。', [{ label: 'OK', color: '#6b7280' }]); return; }
+        const batch = { id: 'B' + Date.now(), createdAt: new Date().toISOString(), orders: [order], lines: mine, allLines: all, picked: {}, failed: [], split: { part: 2 } };
+        handoffTag(order, 2);
         saveBatch(batch);
         openPicker(batch);
-        modal(`<b>後半</b>だけ表示しています。<br><span style="font-size:15px;color:#dc2626">1番のタブレットでも [👥 2人で分担] を押したか必ず確認してください。</span><br><span style="font-size:13px;color:#475569">押していないと1番の画面に全部表示されたままになり、同じ商品を2人で取ってしまいます。</span>`, [{ label: '確認しました', color: '#7c3aed' }]);
+        toastMsg(`👥 ${mine.length}行を受け取りました`, true);
     }
 
     async function startBatch(boxes) {
@@ -1972,11 +2067,14 @@
 
     /* ---------- 카메라 JAN 스캔 ---------- */
     let camState = null;
-    async function openCamera() {
+    async function openCamera(cb, hint) {
         closeCamera();
+        const onScan = typeof cb === 'function' ? cb : handleScan;
+        const hintText = hint || 'JANバーコードを画面の中に合わせてください';
         const wrap = document.createElement('div');
         wrap.id = 'tmtp-cam';
-        wrap.innerHTML = `<div class="cmsg">JANバーコードを画面の中に合わせてください</div><video playsinline muted></video><button>閉じる</button>`;
+        if (!document.getElementById('tmtp')) wrap.style.cssText = 'position:fixed;inset:0;z-index:100000;background:rgba(0,0,0,.92);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px';
+        wrap.innerHTML = `<div class="cmsg" style="color:#fff;font-size:18px;font-weight:700">${esc(hintText)}</div><video playsinline muted style="max-width:94vw;max-height:70vh;border-radius:12px"></video><button style="min-width:160px;min-height:52px;border:none;border-radius:12px;font-size:18px;font-weight:900">閉じる</button>`;
         document.body.appendChild(wrap);
         wrap.querySelector('button').onclick = closeCamera;
         const video = wrap.querySelector('video');
@@ -1986,7 +2084,7 @@
             const now = Date.now();
             if (text === camState.last && now - camState.lastAt < 1500) return; // 같은 바코드 연속 인식 방지
             camState.last = text; camState.lastAt = now;
-            handleScan(text);
+            onScan(text);
         };
         try {
             if ('BarcodeDetector' in window) {
@@ -2006,7 +2104,7 @@
                 if (!window.ZXing) await loadScript(ZXING_URL);
                 const reader = new window.ZXing.BrowserMultiFormatReader();
                 camState.stop = () => { try { reader.reset(); } catch (e) {} };
-                msg.textContent = 'JANバーコードを画面の中に合わせてください';
+                msg.textContent = hintText;
                 await reader.decodeFromConstraints({ video: { facingMode: 'environment' } }, video, (res) => { if (res) onCode(res.getText()); });
             }
         } catch (e) {
@@ -2319,8 +2417,10 @@
                 bar.innerHTML =
                     '<span style="font-size:12px;font-weight:bold;color:#0f766e;">✅ タブレットピッキング ON</span>' +
                     '<button type="button" data-act="start" style="' + btnCss + 'background:#0f766e;color:#fff;">📱 ピッキング開始</button>' +
-                    '<button type="button" data-act="filter" style="' + btnCss + 'background:#fff;color:#0f766e;border:2px solid #0f766e;"></button>';
+                    '<button type="button" data-act="filter" style="' + btnCss + 'background:#fff;color:#0f766e;border:2px solid #0f766e;"></button>' +
+                    '<button type="button" data-act="recv" style="' + btnCss + 'background:#7c3aed;color:#fff;">👥 分担を受け取る</button>';
                 bar.querySelector('[data-act="start"]').onclick = onStartClick;
+                bar.querySelector('[data-act="recv"]').onclick = openReceive;
                 bar.querySelector('[data-act="filter"]').onclick = () => {
                     const sel = document.querySelector('select[name="s_picking"]');
                     const form = document.getElementById('search-form');
