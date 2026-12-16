@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [피킹] 태블릿 피킹 (タブレットピッキング)
 // @namespace    https://github.com/asics67-lab/tampermonkey-scripts
-// @version      1.21.0
+// @version      1.22.0
 // @description  피킹리스트를 인쇄하지 않고 태블릿에서 바로 보면서 피킹. 출고건 선택 → 로케이션 순서로 합친 피킹 화면 → 탭/JAN 스캔으로 체크 → 완료 후 출고건별 仕分けリスト 인쇄.
 // @author       물류팀
 // @match        https://www.platform.co.jp/admin/shipping/packing*
@@ -177,6 +177,14 @@
  *  - 상품 카드의 이미지를 누르면 화면 가득 크게 보임 (상품명·JAN·로케이션 함께 표시). 아무 데나 누르면 닫힘
  *  - 이미지를 눌러도 피킹 수량은 올라가지 않음 (예전엔 이미지도 카드의 일부라 +1이 됐음)
  *  - 큰 화면은 원본 이미지(image_url)를 우선 사용, 없으면 썸네일
+ *
+ *  v1.22.0 (2026-12-16) — 입력칸을 누르지 않아도 바코드 스캔
+ *  - 스캔 입력칸을 항상 잡아 두고(포커스 유지) 화면 키보드는 뜨지 않게 함 (inputmode="none")
+ *    → 카드·버튼·안내창을 누른 뒤에도 바로 스캔 가능
+ *  - 손으로 입력할 때만 ⌨ 버튼을 누르면 키보드가 뜸 (입력칸을 벗어나면 다시 숨김)
+ *  - 입력칸 밖에서 들어오는 스캔도 받는 예비 처리 강화: 글자 간격 80ms → 200ms,
+ *    Android에서 글자가 Unidentified로 오는 경우 키 코드로 읽기, Tab으로 끝나는 스캐너도 인식
+ *  - 다른 버튼에 포커스가 있을 때 스캐너의 Enter가 그 버튼을 눌러 버리던 문제 방지
  * ============================================================
  */
 
@@ -1406,7 +1414,8 @@
             </div>
             <div class="tabs"></div>
             <div class="sub">
-                <input type="text" inputmode="numeric" placeholder="JAN · Tracking スキャン / 手入力 → Enter" autocomplete="off">
+                <input type="text" inputmode="none" placeholder="JAN · Tracking スキャン (⌨で手入力)" autocomplete="off" autocapitalize="off" spellcheck="false">
+                <button class="zb" data-kbd="1" title="キーボードで入力">⌨</button>
                 <button class="zb" data-zoom="-1" title="文字を小さく">A−</button>
                 <button class="zb" data-zoom="1" title="文字を大きく">A＋</button>
                 <button class="sb on" data-flt="todo">未完了</button>
@@ -1425,7 +1434,33 @@
         setZoom(z0, true);
         const input = root.querySelector('.sub input');
 
+        // [v1.22.0] 스캔 입력칸 포커스 유지 (화면 키보드는 inputmode="none" 으로 숨김)
+        const keepFocus = () => {
+            if (!PK || PK.root !== root || !document.body.contains(input)) return;
+            if (document.getElementById('tmtp-cam')) return;
+            const ae = document.activeElement;
+            if (ae === input) return;
+            if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable)) return;
+            try { input.focus({ preventScroll: true }); } catch (err) { input.focus(); }
+        };
+        PK.keepFocus = keepFocus;
+        PK.onAnyClick = () => setTimeout(keepFocus, 0);
+        document.addEventListener('click', PK.onAnyClick, true);
+        PK.onVis = () => { if (!document.hidden) setTimeout(keepFocus, 50); };
+        document.addEventListener('visibilitychange', PK.onVis);
+        input.addEventListener('blur', () => {
+            if (input.inputMode !== 'none') input.inputMode = 'none';   // 손입력 끝나면 키보드 다시 숨김
+        });
+
         root.addEventListener('click', (e) => {
+            const kbd = e.target.closest('[data-kbd]');
+            if (kbd) {
+                e.stopPropagation();
+                input.inputMode = 'numeric';
+                input.blur();
+                setTimeout(() => { input.focus(); }, 30);
+                return;
+            }
             const actBtn = e.target.closest('[data-act]');
             if (actBtn) {
                 const a = actBtn.dataset.act;
@@ -1465,21 +1500,29 @@
         });
 
         input.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter') { e.preventDefault(); const v = input.value; input.value = ''; handleScan(v); }
+            if (e.key === 'Enter' || (e.key === 'Tab' && input.value.trim())) { e.preventDefault(); const v = input.value; input.value = ''; handleScan(v); }
         });
 
         // 블루투스 스캐너: 입력칸을 누르지 않아도 빠르게 들어오는 숫자열 + Enter 를 스캔으로 처리
+        // [v1.22.0] 글자 간격 200ms, Unidentified 키는 코드로 읽기, Enter/Tab 둘 다 끝으로 인식
         PK.onKey = (e) => {
             if (!PK || document.activeElement === input) return;
             if (document.getElementById('tmtp-cam')) return;
+            const ae = document.activeElement;
+            if (ae && ae !== input && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable)) return;
             const now = Date.now();
-            if (now - PK.keyAt > 80) PK.keyBuf = '';
+            if (now - (PK.keyAt || 0) > 200) PK.keyBuf = '';
             PK.keyAt = now;
-            if (e.key === 'Enter') {
-                if (PK.keyBuf.length >= 6) { e.preventDefault(); handleScan(PK.keyBuf); }
+            let ch = e.key;
+            if (!ch || ch === 'Unidentified' || ch === 'Process') {
+                const m = /^(?:Digit|Numpad)(\d)$/.exec(e.code || '') || /^Key([A-Z])$/.exec(e.code || '');
+                ch = m ? m[1] : '';
+            }
+            if (ch === 'Enter' || ch === 'Tab' || e.keyCode === 13) {
+                if ((PK.keyBuf || '').length >= 6) { e.preventDefault(); e.stopPropagation(); handleScan(PK.keyBuf); }
                 PK.keyBuf = '';
-            } else if (e.key && e.key.length === 1 && /[0-9A-Za-z\-]/.test(e.key)) {
-                PK.keyBuf += e.key;
+            } else if (ch && ch.length === 1 && /[0-9A-Za-z\-]/.test(ch)) {
+                PK.keyBuf = (PK.keyBuf || '') + ch;
             }
         };
         document.addEventListener('keydown', PK.onKey, true);
@@ -1487,6 +1530,7 @@
         updateSplitUI();
         render();
         injectResumeButton();
+        setTimeout(keepFocus, 100);
         refreshKujiSheet(false);
         refreshSetPcs(true);   // [v1.15.0] 피킹 화면을 열 때마다 최신 세트 낱개수
     }
@@ -1503,6 +1547,8 @@
         if (r) r.remove();
         closeCamera();
         if (PK && PK.onKey) document.removeEventListener('keydown', PK.onKey, true);
+        if (PK && PK.onAnyClick) document.removeEventListener('click', PK.onAnyClick, true);
+        if (PK && PK.onVis) document.removeEventListener('visibilitychange', PK.onVis);
         PK = null;
         document.documentElement.style.overflow = '';
         if (!silent) injectResumeButton();
