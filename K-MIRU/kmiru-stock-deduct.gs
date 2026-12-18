@@ -1,12 +1,12 @@
 /**
- * K-MIRU在庫（物流チーム） 자동 차감 API  v1.0
+ * K-MIRU在庫（物流チーム） 자동 차감 API  v1.1 (토큰 없음 — 회사 계정 전용 배포)
  *
  * 설치: 이 시트에서 [확장 프로그램] → [Apps Script] → 이 코드를 전부 붙여넣고 저장
  *       → [배포] → [새 배포] → 유형: 웹 앱
  *          · 다음 사용자 인증 정보로 실행: 나(asics67@platform.co.jp)
- *          · 액세스 권한이 있는 사용자: 모든 사용자
- *       → 맨 위 TOKEN에 아무 긴 문자열을 넣은 뒤 배포, 웹 앱 URL과 TOKEN을
- *         K-MIRU 출하 상세 화면 오른쪽 아래 패널 [⚙ 설정]에 입력
+ *          · 액세스 권한이 있는 사용자: platform.co.jp 내 모든 사용자  (회사 계정만 쓸 수 있음 → 토큰 불필요)
+ *       → 나온 웹 앱 URL을 템퍼몽키 kmiru-ops-tools.user.js 의 SHEET_WEBAPP_URL 에 넣기
+ *         (또는 출하 상세 화면 패널 [⚙ 설정]에 붙여넣기)
  *
  * 하는 일
  *  - stock  : JAN 목록의 로케이션별 현재 수량 조회 (읽기만)
@@ -15,7 +15,6 @@
  *  - cancel : 차감 취소 (원래 기록은 지우지 않고 「取消」 줄을 추가해 되돌림)
  */
 
-const TOKEN = ''; // ← 아무 긴 문자열(영문·숫자 20자 이상)을 넣고 저장. 템퍼몽키 [⚙ 설정]에도 같은 값을 넣음. 공개 저장소에는 비워서 올릴 것
 const SHEET_STOCK = '在庫';
 const SHEET_LOG = '引落ログ';
 const TZ = 'Asia/Tokyo';
@@ -35,8 +34,6 @@ function out_(o) {
 
 function handle_(p) {
   try {
-    if (!TOKEN || TOKEN.length < 12) return out_({ ok: false, error: 'Apps Script의 TOKEN이 비어 있습니다 (12자 이상 넣고 다시 배포)' });
-    if (p.token !== TOKEN) return out_({ ok: false, error: '토큰이 맞지 않습니다 (템퍼몽키 설정 확인)' });
     switch (p.action) {
       case 'ping': return out_({ ok: true });
       case 'stock': return out_(getStock_(p));
@@ -56,6 +53,8 @@ function withLock_(fn) {
   try { return fn(); } finally { lock.releaseLock(); }
 }
 
+// 누른 사람의 회사 계정 (같은 도메인이면 보임, 안 보이면 빈칸)
+const caller_ = () => { try { const e = Session.getActiveUser().getEmail(); return e ? ' ' + e.split('@')[0] : ''; } catch (x) { return ''; } };
 const now_ = () => Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd HH:mm');
 const today_ = () => Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd');
 const norm_ = (s) => String(s == null ? '' : s).replace(/\u00a0/g, ' ').trim();
@@ -184,7 +183,7 @@ function deduct_(p) {
   if (errors.length) return { ok: false, errors };
 
   const at = now_(), day = today_();
-  const user = 'K-MIRU出荷' + (norm_(p.user) ? '（' + norm_(p.user) + '）' : '');
+  const user = 'K-MIRU出荷' + (norm_(p.user) ? '（' + norm_(p.user) + '）' : '') + caller_();
   const logs = [];
   const results = [];
   list.forEach((w) => {
@@ -219,7 +218,7 @@ function cancel_(p) {
   const map = {};
   rows.forEach((x) => { map[key_(x.loc, x.jan)] = x; });
   const at = now_(), day = today_();
-  const user = 'K-MIRU出荷' + (norm_(p.user) ? '（' + norm_(p.user) + '）' : '');
+  const user = 'K-MIRU出荷' + (norm_(p.user) ? '（' + norm_(p.user) + '）' : '') + caller_();
   const logs = [];
   back.forEach((b) => {
     let s = map[key_(b.loc, b.jan)];

@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         K-MIRU 業務システム 물류 보조 (피킹리스트·IS-ENTRY·시트 차감)
 // @namespace    platform-logi
-// @version      1.2
-// @description  수입팀 K-MIRU 業務システム(Cloud Run)에서 ① 출하 목록에서 체크한 건이 있으면 「ピッキングリスト(未完了すべて)」 대신 체크한 건만 열리게 ② 출하 상세·피킹리스트 화면의 届け先에 [📦 IS-ENTRY 입력] 버튼 ③ 출하 상세에서 送り状를 넣고 「出荷完了」를 누르면 물류팀 시트 K-MIRU在庫（物流チーム）에서 로케이션별로 먼저 차감(引落ログ 기록)한 뒤 出荷完了 진행. v1.1: ③ 추가. v1.2: 웹 앱 URL·토큰을 패널 [⚙ 설정]에 저장
+// @version      1.3
+// @description  수입팀 K-MIRU 業務システム(Cloud Run)에서 ① 출하 목록에서 체크한 건이 있으면 「ピッキングリスト(未完了すべて)」 대신 체크한 건만 열리게 ② 출하 상세·피킹리스트 화면의 届け先에 [📦 IS-ENTRY 입력] 버튼 ③ 출하 상세에서 送り状를 넣고 「出荷完了」를 누르면 물류팀 시트 K-MIRU在庫（物流チーム）에서 로케이션별로 먼저 차감(引落ログ 기록)한 뒤 出荷完了 진행. v1.1: ③ 추가. v1.2: 웹 앱 URL을 패널 [⚙ 설정]에 저장. v1.3: 토큰 없앰(웹 앱을 회사 계정 전용으로 배포), URL은 아래 SHEET_WEBAPP_URL에 넣으면 PC 설정 불필요
 // @match        https://kmiru-ops-130011924217.asia-northeast1.run.app/*
 // @grant        GM_setClipboard
 // @grant        GM_xmlhttpRequest
@@ -23,8 +23,10 @@
   const ZENKAKU = true;      // 주소·이름 전각 변환 (superdelivery-isentry와 같게)
   const NAME2_SUFFIX = '';   // 担当者名 뒤에 붙일 말. 예: ' 様'
   const MARKER = '#ISENTRY'; // 오토핫키 인식용 (바꾸지 마세요)
-  // 물류팀 시트 차감: 웹 앱 URL·토큰은 코드에 적지 않고 화면 오른쪽 아래 패널 [⚙ 설정]에서 PC마다 한 번 입력
-  // (공개 저장소라서, 그리고 자동 업데이트 때 지워지지 않게)
+  // 물류팀 시트 차감 웹 앱 주소 (kmiru-stock-deduct.gs 배포 URL).
+  // 웹 앱은 「platform.co.jp 내 모든 사용자」로 배포하므로 주소가 공개돼도 회사 계정이 아니면 못 씀.
+  // 비워 두면 출하 상세 화면 패널의 [⚙ 설정]에서 PC마다 넣을 수 있음
+  const SHEET_WEBAPP_URL = '';
   /* ================================================ */
 
   const PREFS = '北海道|青森県|岩手県|宮城県|秋田県|山形県|福島県|茨城県|栃木県|群馬県|埼玉県|千葉県|東京都|神奈川県|新潟県|富山県|石川県|福井県|山梨県|長野県|岐阜県|静岡県|愛知県|三重県|滋賀県|京都府|大阪府|兵庫県|奈良県|和歌山県|鳥取県|島根県|岡山県|広島県|山口県|徳島県|香川県|愛媛県|高知県|福岡県|佐賀県|長崎県|熊本県|大分県|宮崎県|鹿児島県|沖縄県';
@@ -358,8 +360,8 @@
   //    K-MIRU 숫자는 믿지 않고, 시트의 로케이션×JAN 수량을 기준으로 확인한 뒤 차감
   // ---------------------------------------------------------------------------
   const DED = { shipId: '', status: null, error: '', pass: false, loading: false };
-  const cfg = () => ({ url: clean(GM_getValue('webappUrl', '')), token: clean(GM_getValue('webappToken', '')) });
-  const configured = () => { const c = cfg(); return !!(c.url && c.token); };
+  const cfg = () => ({ url: clean(GM_getValue('webappUrl', '')) || SHEET_WEBAPP_URL });
+  const configured = () => !!cfg().url;
 
   function openSettings() {
     ensureStyle();
@@ -369,23 +371,20 @@
     m.id = 'km-modal';
     m.className = 'km-np';
     m.innerHTML = `<div class="box"><h3>⚙ 물류 시트 차감 설정 (이 PC)</h3>
-      <div class="warn">kmiru-stock-deduct.gs 를 웹 앱으로 배포한 URL과, .gs 안 TOKEN에 넣은 값을 그대로 넣어 주세요.</div>
+      <div class="warn">kmiru-stock-deduct.gs 를 웹 앱으로 배포한 URL을 붙여넣어 주세요.\n이 크롬이 회사 구글 계정(platform.co.jp)에 로그인되어 있어야 합니다.</div>
       <div class="row"><label>웹 앱 URL</label><input class="w" data-f="url" value="${esc(c.url)}" placeholder="https://script.google.com/macros/s/…/exec"></div>
-      <div class="row"><label>TOKEN</label><input class="w" data-f="token" value="${esc(c.token)}"></div>
       <div class="km-err"></div>
       <div class="foot"><button class="cancel" type="button">닫기</button><button class="go" type="button">연결 확인 후 저장</button></div></div>`;
     document.body.appendChild(m);
     m.querySelector('.cancel').addEventListener('click', () => m.remove());
     m.querySelector('.go').addEventListener('click', async (e) => {
       const url = clean(m.querySelector('[data-f=url]').value);
-      const token = clean(m.querySelector('[data-f=token]').value);
       if (!/^https:\/\/script\.google\.com\/.+\/exec$/.test(url)) { m.querySelector('.km-err').innerHTML = '<div class="warn bad">URL은 https://script.google.com/… /exec 형식이어야 합니다</div>'; return; }
       e.target.disabled = true;
       try {
-        const r = await api({ action: 'ping' }, false, { url, token });
+        const r = await api({ action: 'ping' }, false, { url });
         if (!r.ok) throw new Error(r.error || '연결 실패');
         GM_setValue('webappUrl', url);
-        GM_setValue('webappToken', token);
         m.remove();
         toast('✔ 연결 확인 — 저장했습니다');
         refreshStatus(true);
@@ -399,8 +398,8 @@
   function api(params, post, over) {
     return new Promise((resolve, reject) => {
       const c = over || cfg();
-      if (!c.url || !c.token) { reject(new Error('시트 차감 설정이 없습니다. 오른쪽 아래 패널의 [⚙ 설정]에서 웹 앱 URL과 TOKEN을 넣어 주세요.')); return; }
-      const body = Object.assign({ token: c.token }, params);
+      if (!c.url) { reject(new Error('시트 차감 웹 앱 주소가 없습니다. 오른쪽 아래 패널의 [⚙ 설정]에서 넣어 주세요.')); return; }
+      const body = Object.assign({}, params);
       const opt = post
         ? { method: 'POST', url: c.url, data: JSON.stringify(body), headers: { 'Content-Type': 'text/plain;charset=utf-8' } }
         : { method: 'GET', url: c.url + '?' + new URLSearchParams(body).toString() };
@@ -408,7 +407,10 @@
         timeout: 40000,
         onload: (r) => {
           try { resolve(JSON.parse(r.responseText)); } catch (e) {
-            reject(new Error('시트 응답을 읽지 못했습니다. 웹 앱 배포·접근 권한을 확인해 주세요.\n' + clean((r.responseText || '').replace(/<[^>]+>/g, ' ')).slice(0, 120)));
+            const login = /accounts\.google\.com|ServiceLogin|ログイン|로그인|Sign in/i.test((r.finalUrl || '') + (r.responseText || '').slice(0, 3000));
+            reject(new Error(login
+              ? '구글 로그인이 필요합니다. 이 크롬에서 회사 구글 계정(platform.co.jp)으로 로그인한 뒤 다시 눌러 주세요.'
+              : '시트 응답을 읽지 못했습니다. 웹 앱 배포(액세스: platform.co.jp 내 모든 사용자)를 확인해 주세요.\n' + clean((r.responseText || '').replace(/<[^>]+>/g, ' ')).slice(0, 120)));
           }
         },
         onerror: () => reject(new Error('시트 서버에 연결하지 못했습니다')),
@@ -523,7 +525,7 @@
       document.body.appendChild(p);
     }
     let html;
-    if (!configured()) html = '<b>물류 시트</b> <span class="ng">차감 미설정</span> <button data-a="set">⚙ 설정</button><div class="sub">처음 한 번 웹 앱 URL과 TOKEN을 넣어 주세요</div>';
+    if (!configured()) html = '<b>물류 시트</b> <span class="ng">차감 미설정</span> <button data-a="set">⚙ 설정</button><div class="sub">웹 앱 주소가 없습니다</div>';
     else if (DED.loading) html = '<b>물류 시트</b> ⏳ 확인 중…';
     else if (DED.error) html = `<b>물류 시트</b> <span class="ng">확인 실패</span> <button data-a="re">다시</button> <button data-a="set">⚙</button><div class="sub">${esc(DED.error)}</div>`;
     else if (DED.status && DED.status.deducted) {
