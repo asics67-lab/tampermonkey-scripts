@@ -6,7 +6,8 @@
 
 2. 템퍼몽키 스크립트
    - 브라우저에 Tampermonkey 확장 프로그램을 설치합니다.
-   - Tampermonkey → 새 스크립트 → 「superdelivery-isentry.user.js」 내용을 전부 붙여넣고 저장합니다.
+   - Tampermonkey → 새 스크립트 → 「kmiru-ops-tools.user.js」 내용을 전부 붙여넣고 저장합니다.
+     (템퍼몽키는 이것 하나. 예전 「superdelivery-isentry.user.js」가 깔려 있으면 삭제)
 
 3. 자동입력 스크립트 실행
    - 「isentry-auto.ahk」를 더블클릭합니다. 화면 오른쪽 아래 작업표시줄에 초록색 H 아이콘이 생기면 실행 중입니다.
@@ -15,7 +16,7 @@
 
 [사용 방법]
 1. IS-ENTRY(후쿠야마) 엔트리 화면을 열어 둡니다.
-2. 슈퍼딜리버리 出荷連絡 화면에서 주문의 [📦 IS-ENTRY 입력] 버튼을 누릅니다.
+2. K-MIRU 業務システム 출하 상세·피킹리스트 화면, 또는 슈퍼딜리버리 出荷連絡 화면에서 [📦 IS-ENTRY 입력] 버튼을 누릅니다.
 3. IS-ENTRY에 전화번호·우편번호·주소·이름이 자동으로 들어갑니다. 확인 후 발행합니다.
    입력 도중 멈추려면 Esc.
 
