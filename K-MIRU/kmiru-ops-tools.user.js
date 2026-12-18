@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         K-MIRU 물류 도구 (업무시스템·슈퍼딜리버리·포털 IS-ENTRY·시트 차감)
 // @namespace    platform-logi
-// @version      2.0
+// @version      2.1
 // @description  K-MIRU 국내출하용 템퍼몽키 하나로 통합. A. 수입팀 K-MIRU 業務システム: 체크한 건만 피킹리스트 / 届け先 [📦 IS-ENTRY 입력] / 送り状 넣고 出荷完了 누르면 물류팀 시트 K-MIRU在庫（物流チーム）에서 로케이션별 먼저 차감. B. 슈퍼딜리버리 出荷連絡・出荷準備 화면, 入出荷管理ポータル SD出荷・出荷登録(卸売) 카드: [📦 IS-ENTRY 입력]. IS-ENTRY 입력은 isentry-auto.ahk가 福山 is-2 エントリー에 자동 입력. v2.0: superdelivery-isentry.user.js(v4.2)를 합침
 // @match        https://kmiru-ops-130011924217.asia-northeast1.run.app/*
 // @match        https://www.superdelivery.com/l/management/sales/preshipping/*
@@ -27,6 +27,7 @@
 //  v1.0 K-MIRU 業務システム: 체크한 건만 피킹리스트, 届け先 IS-ENTRY
 //  v1.1 出荷完了 → 물류팀 시트 차감   v1.2 URL 패널 설정   v1.3 토큰 없앰(회사 계정 전용 웹 앱)
 //  v2.0 superdelivery-isentry.user.js(v4.2)를 아래 B로 합침 — 예전 스크립트는 템퍼몽키에서 삭제
+//  v2.1 시트 차감 웹 앱 주소 등록 (2026-12-18 배포, K-MIRU 시트 자동차감) — 이제 PC마다 설정 없이 바로 차감
 
 // =============================================================================
 // A. K-MIRU 業務システム (kmiru-ops-…run.app)
@@ -42,7 +43,7 @@
   // 물류팀 시트 차감 웹 앱 주소 (kmiru-stock-deduct.gs 배포 URL).
   // 웹 앱은 「platform.co.jp 내 모든 사용자」로 배포하므로 주소가 공개돼도 회사 계정이 아니면 못 씀.
   // 비워 두면 출하 상세 화면 패널의 [⚙ 설정]에서 PC마다 넣을 수 있음
-  const SHEET_WEBAPP_URL = '';
+  const SHEET_WEBAPP_URL = 'https://script.google.com/a/macros/platform.co.jp/s/AKfycbxEuuN0pyZC015uccdzP-by-EtSdeBz430oQcfC02s6pjRgreHar7-wltvM-nWGl0s/exec';
   /* ================================================ */
 
   const PREFS = '北海道|青森県|岩手県|宮城県|秋田県|山形県|福島県|茨城県|栃木県|群馬県|埼玉県|千葉県|東京都|神奈川県|新潟県|富山県|石川県|福井県|山梨県|長野県|岐阜県|静岡県|愛知県|三重県|滋賀県|京都府|大阪府|兵庫県|奈良県|和歌山県|鳥取県|島根県|岡山県|広島県|山口県|徳島県|香川県|愛媛県|高知県|福岡県|佐賀県|長崎県|熊本県|大分県|宮崎県|鹿児島県|沖縄県';
