@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         K-MIRU 물류 도구 (업무시스템·슈퍼딜리버리·포털 IS-ENTRY·시트 차감)
 // @namespace    platform-logi
-// @version      2.1
+// @version      2.2
 // @description  K-MIRU 국내출하용 템퍼몽키 하나로 통합. A. 수입팀 K-MIRU 業務システム: 체크한 건만 피킹리스트 / 届け先 [📦 IS-ENTRY 입력] / 送り状 넣고 出荷完了 누르면 물류팀 시트 K-MIRU在庫（物流チーム）에서 로케이션별 먼저 차감. B. 슈퍼딜리버리 出荷連絡・出荷準備 화면, 入出荷管理ポータル SD出荷・出荷登録(卸売) 카드: [📦 IS-ENTRY 입력]. IS-ENTRY 입력은 isentry-auto.ahk가 福山 is-2 エントリー에 자동 입력. v2.0: superdelivery-isentry.user.js(v4.2)를 합침
 // @match        https://kmiru-ops-130011924217.asia-northeast1.run.app/*
 // @match        https://www.superdelivery.com/l/management/sales/preshipping/*
@@ -28,6 +28,7 @@
 //  v1.1 出荷完了 → 물류팀 시트 차감   v1.2 URL 패널 설정   v1.3 토큰 없앰(회사 계정 전용 웹 앱)
 //  v2.0 superdelivery-isentry.user.js(v4.2)를 아래 B로 합침 — 예전 스크립트는 템퍼몽키에서 삭제
 //  v2.1 시트 차감 웹 앱 주소 등록 (2026-12-18 배포, K-MIRU 시트 자동차감) — 이제 PC마다 설정 없이 바로 차감
+//  v2.2 손으로 뺀 기록(出荷番号만 있는 引落ログ 줄)도 차감 완료로 인식 — 이중 차감 방지 (시트 Apps Script v1.2와 함께)
 
 // =============================================================================
 // A. K-MIRU 業務システム (kmiru-ops-…run.app)
@@ -462,13 +463,25 @@
     return null;
   }
 
+  // 출하번호 (SD-96517873 처럼 뒤 번호 없는 것도)
+  const SHIPNO_RE = /^(SD-\d+(?:-\d+)?|KM\d{2}-\d{3,}|[A-Z]{1,4}\d{2}-\d{3,})\s*(.*)$/;
+  function readShipNo() {
+    const main = document.querySelector('main');
+    if (!main) return '';
+    for (const l of (main.innerText || '').split('\n').map(clean).filter(Boolean).slice(0, 8)) {
+      const m = l.match(SHIPNO_RE);
+      if (m) return m[1];
+    }
+    return '';
+  }
+
   // 상세 화면에서 출하 정보·명세 읽기
   function readShipment() {
     const main = document.querySelector('main');
     const lines0 = (main.innerText || '').split('\n').map(clean).filter(Boolean);
     let no = '', partner = '';
     for (const l of lines0.slice(0, 8)) {
-      const m = l.match(/^(SD-\d+-\d+|KM\d{2}-\d{3,}|[A-Z]{1,4}\d{2}-\d{3,})\s*(.*)$/);
+      const m = l.match(SHIPNO_RE);
       if (m) { no = m[1]; partner = m[2]; break; }
     }
     const sdNo = (no.match(/^SD-(\d+)/) || [])[1] || '';
@@ -521,7 +534,7 @@
     DED.shipId = id; DED.loading = true; DED.error = ''; DED.status = null;
     renderPanel();
     try {
-      const r = await api({ action: 'status', shipId: id });
+      const r = await api({ action: 'status', shipId: id, shipNo: readShipNo() });
       if (DED.shipId !== id) return;
       if (!r.ok) throw new Error(r.error || '확인 실패');
       DED.status = r;

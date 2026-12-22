@@ -1,5 +1,6 @@
 /**
- * K-MIRU在庫（物流チーム） 자동 차감 API  v1.1 (토큰 없음 — 회사 계정 전용 배포)
+ * K-MIRU在庫（物流チーム） 자동 차감 API  v1.2 (토큰 없음 — 회사 계정 전용 배포)
+ *  v1.2: 손으로 뺀 기록(K-MIRU出荷ID 없이 出荷番号·SD受付番号만 적은 引落ログ 줄)도 같은 출하로 보고 이중 차감을 막음
  *
  * 설치: 이 시트에서 [확장 프로그램] → [Apps Script] → 이 코드를 전부 붙여넣고 저장
  *       → [배포] → [새 배포] → 유형: 웹 앱
@@ -37,7 +38,7 @@ function handle_(p) {
     switch (p.action) {
       case 'ping': return out_({ ok: true });
       case 'stock': return out_(getStock_(p));
-      case 'status': return out_(getStatus_(String(p.shipId || '')));
+      case 'status': return out_(getStatus_(String(p.shipId || ''), String(p.shipNo || '')));
       case 'deduct': return out_(withLock_(() => deduct_(p)));
       case 'cancel': return out_(withLock_(() => cancel_(p)));
       default: return out_({ ok: false, error: '알 수 없는 요청: ' + p.action });
@@ -114,7 +115,9 @@ function logSheet_() {
 }
 
 // 출하ID별 로케이션×JAN 순 차감량 (引落 − 取消)
-function netByShip_(shipId) {
+// 출하ID가 비어 있는 줄(손으로 뺀 기록)은 K-MIRU出荷番号 또는 SD受付番号가 이 출하번호와 같으면 같은 출하로 봄
+function netByShip_(shipId, shipNo) {
+  shipNo = norm_(shipNo);
   const { sh, idx } = logSheet_();
   const last = sh.getLastRow();
   const net = {};
@@ -122,7 +125,14 @@ function netByShip_(shipId) {
   if (last < 2 || !shipId) return { net, lastRow };
   const vals = sh.getRange(2, 1, last - 1, sh.getLastColumn()).getDisplayValues();
   vals.forEach((r) => {
-    if (norm_(r[idx['K-MIRU出荷ID']]) !== shipId) return;
+    const rid = norm_(r[idx['K-MIRU出荷ID']]);
+    if (rid) { if (rid !== shipId) return; }
+    else {
+      if (!shipNo) return;
+      const no = norm_(r[idx['K-MIRU出荷番号']]).replace(/^'/, '');
+      const sd = norm_(r[idx['SD受付番号']]).replace(/^'/, '');
+      if (!(no === shipNo || sd === shipNo || (sd && 'SD-' + sd === shipNo))) return;
+    }
     const st = norm_(r[idx['状態']]);
     if (st !== '引落' && st !== '取消') return;
     const k = key_(r[idx['ロケーション']], r[idx['JAN']]);
@@ -133,8 +143,8 @@ function netByShip_(shipId) {
   return { net, lastRow };
 }
 
-function getStatus_(shipId) {
-  const { net, lastRow } = netByShip_(shipId);
+function getStatus_(shipId, shipNo) {
+  const { net, lastRow } = netByShip_(shipId, shipNo);
   const lines = Object.values(net).filter((x) => x.qty !== 0);
   return { ok: true, deducted: lines.some((x) => x.qty > 0), lines, last: lastRow };
 }
@@ -155,7 +165,7 @@ function deduct_(p) {
   const shipId = norm_(p.shipId);
   if (!shipId) return { ok: false, error: '출하ID가 없습니다' };
   if (!norm_(p.tracking)) return { ok: false, error: '送り状(운송장번호)가 없습니다' };
-  const st = getStatus_(shipId);
+  const st = getStatus_(shipId, p.shipNo);
   if (st.deducted) return { ok: false, already: true, error: `이미 차감된 출하입니다 (${st.last ? st.last.at : ''})`, status: st };
 
   // 같은 로케이션×JAN은 합침
@@ -210,7 +220,7 @@ function cancel_(p) {
   const reason = norm_(p.reason);
   if (!shipId) return { ok: false, error: '출하ID가 없습니다' };
   if (!reason) return { ok: false, error: '취소 이유를 넣어 주세요' };
-  const st = getStatus_(shipId);
+  const st = getStatus_(shipId, p.shipNo);
   const back = st.lines.filter((x) => x.qty > 0);
   if (!back.length) return { ok: false, error: '차감된 기록이 없습니다' };
 
