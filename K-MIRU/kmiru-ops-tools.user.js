@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         K-MIRU 물류 도구 (업무시스템·슈퍼딜리버리·포털 IS-ENTRY·시트 차감)
 // @namespace    platform-logi
-// @version      2.2
+// @version      2.3
 // @description  K-MIRU 국내출하용 템퍼몽키 하나로 통합. A. 수입팀 K-MIRU 業務システム: 체크한 건만 피킹리스트 / 届け先 [📦 IS-ENTRY 입력] / 送り状 넣고 出荷完了 누르면 물류팀 시트 K-MIRU在庫（物流チーム）에서 로케이션별 먼저 차감. B. 슈퍼딜리버리 出荷連絡・出荷準備 화면, 入出荷管理ポータル SD出荷・出荷登録(卸売) 카드: [📦 IS-ENTRY 입력]. IS-ENTRY 입력은 isentry-auto.ahk가 福山 is-2 エントリー에 자동 입력. v2.0: superdelivery-isentry.user.js(v4.2)를 합침
 // @match        https://kmiru-ops-130011924217.asia-northeast1.run.app/*
 // @match        https://www.superdelivery.com/l/management/sales/preshipping/*
@@ -29,6 +29,7 @@
 //  v2.0 superdelivery-isentry.user.js(v4.2)를 아래 B로 합침 — 예전 스크립트는 템퍼몽키에서 삭제
 //  v2.1 시트 차감 웹 앱 주소 등록 (2026-12-18 배포, K-MIRU 시트 자동차감) — 이제 PC마다 설정 없이 바로 차감
 //  v2.2 손으로 뺀 기록(出荷番号만 있는 引落ログ 줄)도 차감 완료로 인식 — 이중 차감 방지 (시트 Apps Script v1.2와 함께)
+//  v2.3 포장 완료 때 되는 만큼 다 차감 — 시트에 없는 상품·부족분은 막지 않고 「未引落」으로 기록 (Apps Script v1.3과 함께)
 
 // =============================================================================
 // A. K-MIRU 業務システム (kmiru-ops-…run.app)
@@ -666,10 +667,10 @@
       const sts = tbody.querySelectorAll('td.st');
       rows.forEach((r, i) => {
         let t = '', cls = 'ok';
-        if (!(byJan[r.jan] || []).length) { t = '✖ 시트에 이 JAN 없음'; cls = 'ng'; ok = false; }
+        if (!(byJan[r.jan] || []).length) { t = '⚠ 시트에 없음 — 차감 제외'; cls = 'wa'; }
         else if (!Number.isInteger(r.qty) || r.qty < 0) { t = '✖ 수량'; cls = 'ng'; ok = false; }
         else if (r.qty > 0 && !r.loc) { t = '✖ 로케이션 선택'; cls = 'ng'; ok = false; }
-        else if (r.qty > 0 && use[r.loc + '\t' + r.jan] > have(r.loc, r.jan)) { t = `✖ 부족 (시트 ${have(r.loc, r.jan)})`; cls = 'ng'; ok = false; }
+        else if (r.qty > 0 && use[r.loc + '\t' + r.jan] > have(r.loc, r.jan)) { t = `⚠ 부족 — 시트 ${have(r.loc, r.jan)}개만 차감`; cls = 'wa'; }
         else if (r.qty > 0 && r.kloc && r.loc !== r.kloc) { t = '⚠ K-MIRU와 다른 로케이션'; cls = 'wa'; }
         else if (r.qty > 0) t = '✔';
         sts[i].textContent = t;
@@ -713,6 +714,7 @@
         const r = await api({
           action: 'deduct', shipId: ship.shipId, shipNo: ship.no, sdNo: ship.sdNo, dest: ship.dest, tracking, user,
           lines: rows.filter((x) => x.loc && x.qty > 0).map((x) => ({ loc: x.loc, jan: x.jan, code: x.code, name: x.name, qty: x.qty })),
+          skipped: rows.filter((x) => !x.loc && x.qty > 0).map((x) => ({ loc: x.kloc || '', jan: x.jan, code: x.code, qty: x.qty, why: (byJan[x.jan] || []).length ? 'ロケーション未選択' : 'シートにJANなし（ロケーション未設定）' })),
         }, true);
         if (!r.ok) {
           const msg = r.errors ? r.errors.join('\n') : (r.error || '차감 실패');
@@ -723,7 +725,9 @@
           return;
         }
         close();
-        toast(`✔ 물류 시트 차감 완료 (${r.results.length}줄)\n` + r.results.map((x) => `${x.loc} ${x.before}→${x.after}`).join('\n'));
+        const sk = r.skipped || [];
+        toast(`✔ 물류 시트 차감 완료 (${r.results.length}줄)\n` + r.results.map((x) => `${x.loc} ${x.before}→${x.after}`).join('\n')
+          + (sk.length ? `\n⚠ 차감 못 한 줄 ${sk.length}개 (引落ログ에 「未引落」으로 남김)\n` + sk.map((x) => `${x.loc || '—'} ${x.jan} ${x.qty}개: ${x.why}`).join('\n') : ''), !!sk.length);
         await refreshStatus(true);
         if (mode === 'complete' && completeBtn) {
           if (kInput && clean(kInput.value) !== tracking) setReactValue(kInput, tracking);

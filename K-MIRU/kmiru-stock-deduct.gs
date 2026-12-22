@@ -1,5 +1,6 @@
 /**
- * K-MIRU在庫（物流チーム） 자동 차감 API  v1.2 (토큰 없음 — 회사 계정 전용 배포)
+ * K-MIRU在庫（物流チーム） 자동 차감 API  v1.3 (토큰 없음 — 회사 계정 전용 배포)
+ *  v1.3: 포장 완료 때 되는 만큼 다 차감 — 시트에 없는 줄·모자란 수량은 막지 않고 引落ログ에 「未引落」으로 남김
  *  v1.2: 손으로 뺀 기록(K-MIRU出荷ID 없이 出荷番号·SD受付番号만 적은 引落ログ 줄)도 같은 출하로 보고 이중 차감을 막음
  *
  * 설치: 이 시트에서 [확장 프로그램] → [Apps Script] → 이 코드를 전부 붙여넣고 저장
@@ -183,35 +184,51 @@ function deduct_(p) {
   const { sh, c, rows } = readStock_();
   const map = {};
   rows.forEach((x) => { map[key_(x.loc, x.jan)] = x; });
-  const errors = [];
-  list.forEach((w) => {
-    const s = map[key_(w.loc, w.jan)];
-    if (!Number.isInteger(w.qty) || w.qty <= 0) errors.push(`${w.loc} ${w.jan}: 수량이 이상합니다 (${w.qty})`);
-    else if (!s) errors.push(`${w.loc} ${w.jan}: 시트에 이 로케이션·JAN 줄이 없습니다`);
-    else if (s.qty < w.qty) errors.push(`${w.loc} ${w.jan}: 시트 재고 ${s.qty}개 < 차감 ${w.qty}개`);
-  });
-  if (errors.length) return { ok: false, errors };
 
+  // v1.3: 포장 완료되면 되는 만큼 다 뺌. 시트에 없는 줄·모자란 수량은 「未引落」으로 기록만 남김
   const at = now_(), day = today_();
   const user = 'K-MIRU出荷' + (norm_(p.user) ? '（' + norm_(p.user) + '）' : '') + caller_();
-  const logs = [];
-  const results = [];
+  const base = {
+    '日時': at, 'SD受付番号': p.sdNo ? "'" + norm_(p.sdNo) : '', '出荷先': norm_(p.dest), '処理者': user,
+    'K-MIRU出荷番号': norm_(p.shipNo), 'K-MIRU出荷ID': shipId, '送り状': "'" + norm_(p.tracking),
+  };
+  const logs = [], results = [], skipped = [];
+  const skip = (w, qty, why, s) => {
+    skipped.push({ loc: w.loc, jan: w.jan, qty, why });
+    logs.push(Object.assign({}, base, {
+      'ロケーション': w.loc || '', '商品コード': (s && s.code) || w.code, 'JAN': "'" + w.jan, '数量': 0,
+      '引落前': s ? s.qty : '', '引落後': s ? s.qty : '', '状態': '未引落',
+      'メモ': `送り状 ${norm_(p.tracking)}／未引落 ${qty}個：${why}`,
+    }));
+  };
   list.forEach((w) => {
     const s = map[key_(w.loc, w.jan)];
-    const after = s.qty - w.qty;
-    sh.getRange(s.row, c.qty + 1).setValue(after);
-    sh.getRange(s.row, c.upd + 1).setValue(day);
-    results.push({ loc: w.loc, jan: w.jan, before: s.qty, after });
-    logs.push({
-      '日時': at, 'SD受付番号': p.sdNo ? "'" + norm_(p.sdNo) : '', '出荷先': norm_(p.dest),
-      'ロケーション': w.loc, '商品コード': s.code || w.code, 'JAN': "'" + w.jan, '数量': w.qty,
-      '引落前': s.qty, '引落後': after, '処理者': user, '状態': '引落',
-      'メモ': `送り状 ${norm_(p.tracking)}`,
-      'K-MIRU出荷番号': norm_(p.shipNo), 'K-MIRU出荷ID': shipId, '送り状': "'" + norm_(p.tracking),
-    });
+    if (!Number.isInteger(w.qty) || w.qty <= 0) return skip(w, w.qty, '数量が不正', s);
+    if (!s) return skip(w, w.qty, 'シートにこのロケーション・JANなし', null);
+    const take = Math.min(w.qty, Math.max(0, s.qty));
+    if (take > 0) {
+      const before = s.qty, after = before - take;
+      sh.getRange(s.row, c.qty + 1).setValue(after);
+      sh.getRange(s.row, c.upd + 1).setValue(day);
+      s.qty = after;
+      results.push({ loc: w.loc, jan: w.jan, before, after, qty: take });
+      logs.push(Object.assign({}, base, {
+        'ロケーション': w.loc, '商品コード': s.code || w.code, 'JAN': "'" + w.jan, '数量': take,
+        '引落前': before, '引落後': after, '状態': '引落',
+        'メモ': `送り状 ${norm_(p.tracking)}` + (take < w.qty ? `／出荷${w.qty}個中${take}個のみ（在庫不足）` : ''),
+      }));
+    }
+    if (take < w.qty) skip(w, w.qty - take, `在庫不足（シート${take + 0}個まで引落）`, s);
   });
+  // 로케이션을 못 정한 줄(시트에 JAN 없음 등)은 화면에서 넘겨받아 기록만
+  (p.skipped || []).forEach((l) => {
+    const q = Number(l.qty) || 0;
+    if (!norm_(l.jan) || !q) return;
+    skip({ loc: norm_(l.loc), jan: norm_(l.jan), code: norm_(l.code) }, q, norm_(l.why) || 'ロケーション未設定', null);
+  });
+  if (!logs.length) return { ok: false, error: '차감할 줄이 없습니다' };
   appendLog_(logs);
-  return { ok: true, at, results };
+  return { ok: true, at, results, skipped };
 }
 
 // ---------------------------------------------------------------- 취소
