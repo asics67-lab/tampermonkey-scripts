@@ -1,9 +1,11 @@
 // ==UserScript==
 // @name         K-MIRU 물류 도구 (업무시스템·슈퍼딜리버리·포털 IS-ENTRY·시트 차감)
 // @namespace    platform-logi
-// @version      2.3
+// @version      2.4
 // @description  K-MIRU 국내출하용 템퍼몽키 하나로 통합. A. 수입팀 K-MIRU 業務システム: 체크한 건만 피킹리스트 / 届け先 [📦 IS-ENTRY 입력] / 送り状 넣고 出荷完了 누르면 물류팀 시트 K-MIRU在庫（物流チーム）에서 로케이션별 먼저 차감. B. 슈퍼딜리버리 出荷連絡・出荷準備 화면, 入出荷管理ポータル SD出荷・出荷登録(卸売) 카드: [📦 IS-ENTRY 입력]. IS-ENTRY 입력은 isentry-auto.ahk가 福山 is-2 エントリー에 자동 입력. v2.0: superdelivery-isentry.user.js(v4.2)를 합침
+// @match        https://kmiru-ops-1052115552684.asia-northeast1.run.app/*
 // @match        https://kmiru-ops-130011924217.asia-northeast1.run.app/*
+// @include      https://kmiru-ops-*.asia-northeast1.run.app/*
 // @match        https://www.superdelivery.com/l/management/sales/preshipping/*
 // @match        https://www.superdelivery.com/l/management/sales/juchuu/*
 // @match        https://*.googleusercontent.com/*
@@ -30,13 +32,14 @@
 //  v2.1 시트 차감 웹 앱 주소 등록 (2026-12-18 배포, K-MIRU 시트 자동차감) — 이제 PC마다 설정 없이 바로 차감
 //  v2.2 손으로 뺀 기록(出荷番号만 있는 引落ログ 줄)도 차감 완료로 인식 — 이중 차감 방지 (시트 Apps Script v1.2와 함께)
 //  v2.3 포장 완료 때 되는 만큼 다 차감 — 시트에 없는 상품·부족분은 막지 않고 「未引落」으로 기록 (Apps Script v1.3과 함께)
+//  v2.4 K-MIRU 주소가 kmiru-ops-1052115552684… 로 바뀌어 버튼이 안 나오던 문제 — kmiru-ops-숫자 주소는 모두 동작. 送り状 칸 찾기 보강
 
 // =============================================================================
 // A. K-MIRU 業務システム (kmiru-ops-…run.app)
 // =============================================================================
 (function () {
   'use strict';
-  if (location.hostname !== 'kmiru-ops-130011924217.asia-northeast1.run.app') return; // ── A. K-MIRU 業務システム
+  if (!/^kmiru-ops-\d+\.asia-northeast1\.run\.app$/.test(location.hostname)) return; // ── A. K-MIRU 業務システム
 
   /* ===================== 설정 ===================== */
   const ZENKAKU = true;      // 주소·이름 전각 변환 (superdelivery-isentry와 같게)
@@ -454,7 +457,7 @@
   // K-MIRU의 送り状 입력칸 (placeholder 「例: 福山通運 …」)
   function trackingInputFor(btn) {
     const all = Array.from(document.querySelectorAll('main input:not([type]), main input[type=text]'));
-    const byPh = all.find((x) => /送り状|福山通運/.test(x.placeholder || ''));
+    const byPh = all.find((x) => /送り状|福山通運|1234-5678|区切る/.test(x.placeholder || ''));
     if (byPh) return byPh;
     let el = btn && btn.parentElement;
     for (let i = 0; i < 4 && el; i++, el = el.parentElement) {
@@ -812,7 +815,7 @@
 // =============================================================================
 (function () {
   'use strict';
-  if (location.hostname === 'kmiru-ops-130011924217.asia-northeast1.run.app') return; // ── B. 슈퍼딜리버리·入出荷管理ポータル
+  if (/^kmiru-ops-\d+\.asia-northeast1\.run\.app$/.test(location.hostname)) return; // ── B. 슈퍼딜리버리·入出荷管理ポータル
 
   /* ===================== 설정 ===================== */
   const ZENKAKU = true;      // 주소·이름 전각 변환
